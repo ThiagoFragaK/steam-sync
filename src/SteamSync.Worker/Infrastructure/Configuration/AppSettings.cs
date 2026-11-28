@@ -14,10 +14,3 @@ public class RabbitMqOptions
     public string? Url { get; set; }
 }
 
-public class RateLimiterOptions
-{
-    public const string SectionName = "RateLimiter";
-
-    /// <summary>Max concurrent Steam API gated operations (mirrors SyncWorker:Concurrency).</summary>
-    public int MaxConcurrent { get; set; } = 3;
-}

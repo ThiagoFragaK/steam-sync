@@ -42,6 +42,27 @@ public class SteamSyncService : ISteamSyncService
         _logger = logger;
     }
 
+    public async Task<string> ResolveBoundSteamIdAsync(
+        int userId,
+        string? claimedSteamId,
+        CancellationToken cancellationToken = default)
+    {
+        var user = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, cancellationToken)
+            ?? throw new InvalidOperationException($"User {userId} was not found.");
+
+        if (string.IsNullOrWhiteSpace(user.SteamId))
+        {
+            throw new InvalidOperationException($"User {userId} has no linked SteamId.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(claimedSteamId))
+        {
+            EnsureSteamIdMatchesUser(user, claimedSteamId);
+        }
+
+        return user.SteamId.Trim();
+    }
+
     public async Task SyncLibraryAsync(
         int userId,
         string steamId,
@@ -49,15 +70,10 @@ public class SteamSyncService : ISteamSyncService
         int maxStoreEnrich = 5,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(steamId))
-        {
-            throw new ArgumentException("steamId is required.", nameof(steamId));
-        }
+        steamId = await ResolveBoundSteamIdAsync(userId, steamId, cancellationToken);
 
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken)
             ?? throw new InvalidOperationException($"User {userId} was not found.");
-
-        EnsureSteamIdMatchesUser(user, steamId);
 
         var recentGames = await _achievementFetcher.GetRecentlyPlayedGamesAsync(steamId, cancellationToken);
         var byAppId = new Dictionary<int, SyncGameInput>();
@@ -169,17 +185,16 @@ public class SteamSyncService : ISteamSyncService
             {
                 var steamAppId = input.AppId.ToString();
                 var iconHash = SteamMediaUrls.ToStorageHash(input.ImageUrl);
+                var name = string.IsNullOrWhiteSpace(input.Name) ? steamAppId : input.Name.Trim();
+
                 if (!gamesBySteamId.TryGetValue(steamAppId, out var game))
                 {
-                    game = new Game
-                    {
-                        GameSteamId = steamAppId,
-                        Name = string.IsNullOrWhiteSpace(input.Name) ? steamAppId : input.Name.Trim(),
-                        ImageUrl = iconHash,
-                        HasCommunityVisibleStats = input.HasCommunityVisibleStats
-                    };
-                    _db.Games.Add(game);
-                    gamesBySteamId[steamAppId] = game;
+                    await UpsertGameCatalogRowAsync(
+                        steamAppId,
+                        name,
+                        iconHash,
+                        input.HasCommunityVisibleStats,
+                        cancellationToken);
                 }
                 else
                 {
@@ -199,18 +214,36 @@ public class SteamSyncService : ISteamSyncService
                     }
                 }
 
-                if (storeEnrichBudget > 0 && NeedsStoreEnrichment(game))
+                if (storeEnrichBudget > 0)
                 {
-                    await EnrichGameFromStoreIfNeededAsync(game, input.AppId, cancellationToken);
-                    storeEnrichBudget--;
+                    game ??= gamesBySteamId.GetValueOrDefault(steamAppId);
+                    if (game is null)
+                    {
+                        var reloaded = await LoadGamesBySteamIdsAsync([steamAppId], cancellationToken);
+                        game = reloaded.FirstOrDefault();
+                        if (game is not null)
+                        {
+                            gamesBySteamId[steamAppId] = game;
+                        }
+                    }
+
+                    if (game is not null && NeedsStoreEnrichment(game))
+                    {
+                        await EnrichGameFromStoreIfNeededAsync(game, input.AppId, cancellationToken);
+                        storeEnrichBudget--;
+                    }
                 }
             }
 
             await _db.SaveChangesAsync(cancellationToken);
 
-            foreach (var (steamAppId, game) in gamesBySteamId)
+            var refreshed = await LoadGamesBySteamIdsAsync(
+                batch.Select(i => i.AppId.ToString()).ToList(),
+                cancellationToken);
+            foreach (var game in refreshed)
             {
-                gameIdBySteamId[steamAppId] = game.Id;
+                gamesBySteamId[game.GameSteamId] = game;
+                gameIdBySteamId[game.GameSteamId] = game.Id;
                 hasStatsByGameId[game.Id] = game.HasCommunityVisibleStats == true;
             }
 
@@ -295,6 +328,8 @@ public class SteamSyncService : ISteamSyncService
             return false;
         }
 
+        steamId = await ResolveBoundSteamIdAsync(userId, steamId, cancellationToken);
+
         var steamAppId = appId.ToString();
         var game = await _db.Games
             .FirstOrDefaultAsync(g => g.GameSteamId == steamAppId, cancellationToken);
@@ -337,6 +372,7 @@ public class SteamSyncService : ISteamSyncService
         usersGame.AchievementSyncUnavailable = false;
 
         await _db.SaveChangesAsync(cancellationToken);
+        await _goals.RefreshForGameAsync(userId, game.Id, cancellationToken);
         return true;
     }
 
@@ -359,6 +395,8 @@ public class SteamSyncService : ISteamSyncService
         {
             return;
         }
+
+        steamId = await ResolveBoundSteamIdAsync(userId, steamId, cancellationToken);
 
         var steamAppId = appId.ToString();
         var game = await _db.Games
@@ -858,6 +896,26 @@ public class SteamSyncService : ISteamSyncService
             throw new InvalidOperationException(
                 $"SteamId mismatch for user {user.Id}: job SteamId does not match the account SteamId.");
         }
+    }
+
+    private async Task UpsertGameCatalogRowAsync(
+        string steamAppId,
+        string name,
+        string? iconHash,
+        bool? hasCommunityVisibleStats,
+        CancellationToken cancellationToken)
+    {
+        await _db.Database.ExecuteSqlInterpolatedAsync($@"
+INSERT INTO games (""GameSteamId"", ""Name"", ""ImageUrl"", ""HasCommunityVisibleStats"")
+VALUES ({steamAppId}, {name}, {iconHash}, {hasCommunityVisibleStats})
+ON CONFLICT (""GameSteamId"") DO UPDATE SET
+  ""Name"" = CASE
+    WHEN EXCLUDED.""Name"" IS NOT NULL AND length(btrim(EXCLUDED.""Name"")) > 0 THEN EXCLUDED.""Name""
+    ELSE games.""Name""
+  END,
+  ""ImageUrl"" = COALESCE(NULLIF(btrim(EXCLUDED.""ImageUrl""), ''), games.""ImageUrl""),
+  ""HasCommunityVisibleStats"" = COALESCE(EXCLUDED.""HasCommunityVisibleStats"", games.""HasCommunityVisibleStats"")",
+            cancellationToken);
     }
 
     private sealed record SyncGameInput(

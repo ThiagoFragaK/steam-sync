@@ -46,4 +46,11 @@ public sealed class SyncLibraryConsumer : RetryingQueueConsumer<SyncLibraryJob>
 
     protected override Task PublishDeadLetterAsync(SyncLibraryJob job, CancellationToken cancellationToken) =>
         _publisher.PublishSyncLibraryDeadLetterAsync(job, cancellationToken);
+
+    protected override async Task OnRetriesExhaustedAsync(SyncLibraryJob job, CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var syncRepository = scope.ServiceProvider.GetRequiredService<ISyncRepository>();
+        await syncRepository.MarkFailedAsync(job.UserId, "SyncLibrary retries exhausted", cancellationToken);
+    }
 }

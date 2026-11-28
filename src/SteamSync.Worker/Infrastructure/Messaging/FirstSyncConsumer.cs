@@ -163,6 +163,17 @@ public sealed class FirstSyncConsumer : BackgroundService
             }
             else
             {
+                try
+                {
+                    await using var scope = _scopeFactory.CreateAsyncScope();
+                    var syncRepository = scope.ServiceProvider.GetRequiredService<ISyncRepository>();
+                    await syncRepository.MarkFailedAsync(job.UserId, ex.Message, CancellationToken.None);
+                }
+                catch (Exception markEx)
+                {
+                    _logger.LogWarning(markEx, "Failed to mark FirstSync failed for job {JobId}", job.JobId);
+                }
+
                 await _publisher.PublishFirstSyncDeadLetterAsync(job, CancellationToken.None);
                 await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: CancellationToken.None);
                 _logger.LogError("FirstSync job {JobId} exhausted retries; published to DLX", job.JobId);

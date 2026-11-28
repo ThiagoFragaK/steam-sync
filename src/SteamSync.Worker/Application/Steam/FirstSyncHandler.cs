@@ -31,6 +31,7 @@ public class FirstSyncHandler
 
     public async Task HandleAsync(int userId, string steamId, Guid jobId, CancellationToken cancellationToken = default)
     {
+        steamId = await _steamSyncService.ResolveBoundSteamIdAsync(userId, steamId, cancellationToken);
         await _syncRepository.UpsertPendingAsync(userId, jobId, cancellationToken);
         await _syncRepository.MarkSyncingAsync(userId, jobId, totalGames: 0, cancellationToken);
 
@@ -107,7 +108,7 @@ public class FirstSyncHandler
         }
         catch (Exception ex)
         {
-            await _syncRepository.MarkFailedAsync(userId, ex.Message, cancellationToken);
+            _logger.LogError(ex, "FirstSync failed for user {UserId}; consumer will retry or mark failed", userId);
             throw;
         }
     }

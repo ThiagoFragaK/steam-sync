@@ -11,24 +11,26 @@ Jobs are published as plain JSON `UserSyncJob` messages on RabbitMQ (`steam_sync
 - Syncs achievement schemas and unlock progress per game
 - Optionally enriches game metadata from the Steam Store (capped per job)
 - Tracks per-user progress in `user_sync_status` (`Pending` → `Syncing` → `Complete` / `Failed`)
-- Runs a daily cron that fans out `recent_activity_only` (+ crawl) jobs for active users
+- Runs a daily cron that fans out `recent_activity_only` jobs for active users
 
 ## Architecture
 
 ```
-achiev-hub API  --publish UserSyncJob-->  RabbitMQ  -->  steam-sync Worker (×N)
-                         |                                    |
-                         +-------- shared Postgres -----------+
-                                   user_sync_status
+achiev-hub API  --publish jobs-->  RabbitMQ  -->  steam-sync Worker (×N)
+                         |                              |
+                         +-------- shared Postgres -----+
+                                   (hub owns migrations)
 ```
 
 | JobType | Behavior |
 |---------|----------|
 | `full_library_resync` | Full owned library + priority achievement sync + crawl |
-| `recent_activity_only` | Recent games + priority sync (+ crawl when `IncludeCrawl`) |
+| `recent_activity_only` | Recent games + fan-out achievement / global-percent jobs |
 | `user_sync` | Single-game achievements when `AppId` is set; otherwise recent activity |
 
-Message contracts live in `SteamSync.Shared` (`UserSyncJob`, queue names, sync status). Publishers keep their own copy of the queue names and message shapes; nothing outside this repo references these projects.
+Message contracts live in `SteamSync.Shared` (queue names, job DTOs, `PipelineStage`, `SyncStatus`). **achiev-hub** references this project via `ProjectReference` — do not duplicate queue names or job shapes in the API.
+
+AchievHub owns EF migrations. This worker is a schema consumer (subset model; auth columns like `Password` / `TokenVersion` are ignored).
 
 ## Tech stack
 
@@ -106,7 +108,7 @@ soon as the queue appears. Note that publishing to a queue that does not exist s
 | `SyncWorker__SchemaTtlDays` | How long game schemas are considered fresh (default `14`) |
 | `SyncWorker__NightlyCron` | UTC cron for nightly fan-out (default `0 0 * * *`) |
 | `SyncWorker__MaxStoreEnrichPerLibrarySync` | Max Store API enrich calls per library sync (default `5`) |
-| `SyncWorker__MaxAttempts` | Sync attempt budgeting (default `5`) |
+| `SyncWorker__MaxAttempts` | Sync attempt budgeting (default `3`) |
 | `StartupHealthChecks__MaxAttempts` / `DelaySeconds` / `TimeoutSeconds` | Startup check retries (defaults `5` / `5` / `10`) |
 
 ## Queue monitoring
@@ -148,3 +150,8 @@ Dockerfile
 docker-compose.yml
 SteamSync.slnx
 ```
+
+## Maintenance notes
+
+- `SteamSyncService` remains a large orchestration type; a helper extract for library sync was skipped as non-trivial. Prefer incremental splits when touching sync paths.
+- Dockerfile runs as non-root (`USER $APP_UID`).

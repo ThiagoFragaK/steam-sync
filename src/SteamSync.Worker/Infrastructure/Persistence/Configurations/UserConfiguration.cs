@@ -19,9 +19,10 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(e => e.SteamId)
             .HasMaxLength(64);
 
-        builder.Property(e => e.Password)
-            .IsRequired()
-            .HasMaxLength(512);
+        // Auth secrets stay in the API schema; worker must never read/write them.
+        builder.Ignore(e => e.Password);
+        builder.Ignore(e => e.TokenVersion);
+        builder.Ignore(e => e.IsEmailVerified);
 
         builder.Property(e => e.Role)
             .IsRequired()
@@ -31,14 +32,6 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
         builder.Property(e => e.Status)
             .IsRequired()
             .HasDefaultValue(1);
-
-        builder.Property(e => e.IsEmailVerified)
-            .IsRequired()
-            .HasDefaultValue(false);
-
-        builder.Property(e => e.TokenVersion)
-            .IsRequired()
-            .HasDefaultValue(0);
 
         builder.Property(e => e.LastLogin);
 

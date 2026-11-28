@@ -164,6 +164,21 @@ public sealed class SteamSyncConsumer : BackgroundService
             }
             else
             {
+                try
+                {
+                    await using var scope = _scopeFactory.CreateAsyncScope();
+                    var syncRepository = scope.ServiceProvider.GetRequiredService<ISyncRepository>();
+                    var userId = job.Payload?.UserId ?? 0;
+                    if (userId > 0)
+                    {
+                        await syncRepository.MarkFailedAsync(userId, ex.Message, CancellationToken.None);
+                    }
+                }
+                catch (Exception markEx)
+                {
+                    _logger.LogWarning(markEx, "Failed to mark sync failed for job {JobId}", job.JobId);
+                }
+
                 await _publisher.PublishDeadLetterAsync(job, CancellationToken.None);
                 await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: CancellationToken.None);
                 _logger.LogError("Job {JobId} exhausted retries; published to DLX", job.JobId);

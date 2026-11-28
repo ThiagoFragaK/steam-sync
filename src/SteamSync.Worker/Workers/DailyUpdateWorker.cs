@@ -86,8 +86,7 @@ public class DailyUpdateWorker : BackgroundService
                 {
                     UserId = user.Id,
                     SteamId = user.SteamId!,
-                    Priority = "low",
-                    IncludeCrawl = false
+                    Priority = "low"
                 }
             }, cancellationToken);
         }

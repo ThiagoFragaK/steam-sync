@@ -4,9 +4,7 @@ public class SyncWorkerOptions
 {
     public const string SectionName = "SyncWorker";
 
-    /// <summary>AppRole: Api | Worker | All</summary>
-    public string AppRole { get; set; } = "All";
-
+    /// <summary>Max concurrent Steam HTTP calls (held only around individual requests).</summary>
     public int Concurrency { get; set; } = 3;
 
     public int BatchSize { get; set; } = 25;
@@ -18,9 +16,7 @@ public class SyncWorkerOptions
 
     public string NightlyCron { get; set; } = "0 0 * * *";
 
-    public int MaxAttempts { get; set; } = 5;
-
-    public int PollIntervalSeconds { get; set; } = 2;
+    public int MaxAttempts { get; set; } = 3;
 
     /// <summary>Max Steam Store appdetails calls during a single library sync job.</summary>
     public int MaxStoreEnrichPerLibrarySync { get; set; } = 5;

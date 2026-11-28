@@ -35,10 +35,11 @@ public class UserAchievementsSyncHandler
 
     public async Task HandleAsync(UserAchievementsSyncJob job, CancellationToken cancellationToken = default)
     {
+        var steamId = await _steamSyncService.ResolveBoundSteamIdAsync(job.UserId, job.SteamId, cancellationToken);
         var shouldCount = true;
         try
         {
-            shouldCount = await SyncWithLockAsync(job.UserId, job.SteamId, job.AppId, cancellationToken);
+            shouldCount = await SyncWithLockAsync(job.UserId, steamId, job.AppId, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -52,7 +53,7 @@ public class UserAchievementsSyncHandler
 
         if (shouldCount)
         {
-            await AfterGameHandledAsync(job.UserId, job.SteamId, cancellationToken);
+            await AfterGameHandledAsync(job.UserId, steamId, cancellationToken);
         }
     }
 

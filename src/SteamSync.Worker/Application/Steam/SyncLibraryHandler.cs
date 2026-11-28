@@ -35,13 +35,14 @@ public class SyncLibraryHandler
 
     public async Task HandleAsync(SyncLibraryJob job, CancellationToken cancellationToken = default)
     {
+        var steamId = await _steamSyncService.ResolveBoundSteamIdAsync(job.UserId, job.SteamId, cancellationToken);
         await _syncRepository.SetPipelineStageAsync(job.UserId, PipelineStage.FullLibrary, cancellationToken);
 
         try
         {
             await _steamSyncService.SyncLibraryAsync(
                 job.UserId,
-                job.SteamId,
+                steamId,
                 LibrarySyncScope.Full,
                 maxStoreEnrich: _options.MaxStoreEnrichPerLibrarySync,
                 cancellationToken);
@@ -90,7 +91,7 @@ public class SyncLibraryHandler
                     {
                         JobId = Guid.NewGuid(),
                         UserId = job.UserId,
-                        SteamId = job.SteamId,
+                        SteamId = steamId,
                         AppIds = chunk,
                         Priority = SyncJobPriorities.Low
                     },
@@ -104,7 +105,7 @@ public class SyncLibraryHandler
         }
         catch (Exception ex)
         {
-            await _syncRepository.MarkFailedAsync(job.UserId, ex.Message, cancellationToken);
+            _logger.LogError(ex, "SyncLibrary failed for user {UserId}; consumer will retry or mark failed", job.UserId);
             throw;
         }
     }

@@ -3,6 +3,12 @@ using SteamSync.Worker.Infrastructure.Steam.Models;
 namespace SteamSync.Worker.Application.Steam.Interfaces;
 public interface ISteamSyncService
 {
+    /// <summary>Loads the user, ensures job SteamId matches (when provided), returns the account SteamId.</summary>
+    Task<string> ResolveBoundSteamIdAsync(
+        int userId,
+        string? claimedSteamId,
+        CancellationToken cancellationToken = default);
+
     Task SyncLibraryAsync(
         int userId,
         string steamId,

@@ -27,7 +27,6 @@ public static class DependencyInjection
         services.Configure<SteamApiOptions>(configuration.GetSection(SteamApiOptions.SectionName));
         services.Configure<SyncWorkerOptions>(configuration.GetSection(SyncWorkerOptions.SectionName));
         services.Configure<RabbitMqOptions>(configuration.GetSection(RabbitMqOptions.SectionName));
-        services.Configure<RateLimiterOptions>(configuration.GetSection(RateLimiterOptions.SectionName));
         services.Configure<StartupHealthCheckOptions>(configuration.GetSection(StartupHealthCheckOptions.SectionName));
 
         var connectionString = configuration.GetConnectionString("Postgres")
