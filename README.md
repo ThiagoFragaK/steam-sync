@@ -28,7 +28,7 @@ achiev-hub API  --publish jobs-->  RabbitMQ  -->  steam-sync Worker (×N)
 | `recent_activity_only` | Recent games + fan-out achievement / global-percent jobs |
 | `user_sync` | Single-game achievements when `AppId` is set; otherwise recent activity |
 
-Message contracts live in `SteamSync.Shared` (queue names, job DTOs, `PipelineStage`, `SyncStatus`). **achiev-hub** references this project via `ProjectReference` — do not duplicate queue names or job shapes in the API.
+Message contracts live in `SteamSync.Shared` (queue names, job DTOs, `PipelineStage`, `SyncStatus`). Publishers (achiev-hub) keep matching queue names and job JSON shapes in their own contracts — keep both sides in sync when changing messages.
 
 AchievHub owns EF migrations. This worker is a schema consumer (subset model; auth columns like `Password` / `TokenVersion` are ignored).
 
@@ -143,7 +143,7 @@ dotnet test tests/SteamSync.IntegrationTests
 ## Project layout
 
 ```
-src/SteamSync.Shared/     # UserSyncJob contract + sync status DTOs (API + worker)
+src/SteamSync.Shared/     # UserSyncJob contract + sync status DTOs (worker; hub mirrors shapes)
 src/SteamSync.Worker/     # Hosted worker, SteamSyncConsumer, EF writes, DailyUpdateWorker
 tests/                    # Unit + integration
 Dockerfile
