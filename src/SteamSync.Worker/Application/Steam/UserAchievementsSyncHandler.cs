@@ -1,9 +1,10 @@
-using Microsoft.EntityFrameworkCore;
 using SteamSync.Shared;
 using SteamSync.Shared.Messages;
+using SteamSync.Worker.Application.Common.Interfaces;
+using SteamSync.Worker.Application.Games.Interfaces;
 using SteamSync.Worker.Application.Steam.Interfaces;
+using SteamSync.Worker.Application.Users.Interfaces;
 using SteamSync.Worker.Domain.Entities;
-using SteamSync.Worker.Infrastructure.Persistence;
 using SteamSync.Worker.Infrastructure.Steam.Models;
 
 namespace SteamSync.Worker.Application.Steam;
@@ -14,7 +15,9 @@ public class UserAchievementsSyncHandler
     private readonly ISyncRepository _syncRepository;
     private readonly ISyncJobPublisher _publisher;
     private readonly IAchievementFetcher _achievementFetcher;
-    private readonly WorkerDbContext _db;
+    private readonly IGameRepository _games;
+    private readonly IUsersGameRepository _usersGames;
+    private readonly IUnitOfWork _unitOfWork;
     private readonly ILogger<UserAchievementsSyncHandler> _logger;
 
     public UserAchievementsSyncHandler(
@@ -22,14 +25,18 @@ public class UserAchievementsSyncHandler
         ISyncRepository syncRepository,
         ISyncJobPublisher publisher,
         IAchievementFetcher achievementFetcher,
-        WorkerDbContext db,
+        IGameRepository games,
+        IUsersGameRepository usersGames,
+        IUnitOfWork unitOfWork,
         ILogger<UserAchievementsSyncHandler> logger)
     {
         _steamSyncService = steamSyncService;
         _syncRepository = syncRepository;
         _publisher = publisher;
         _achievementFetcher = achievementFetcher;
-        _db = db;
+        _games = games;
+        _usersGames = usersGames;
+        _unitOfWork = unitOfWork;
         _logger = logger;
     }
 
@@ -74,19 +81,15 @@ public class UserAchievementsSyncHandler
         }
 
         var steamAppId = appId.ToString();
-        var game = await _db.Games
-            .AsNoTracking()
-            .FirstOrDefaultAsync(g => g.GameSteamId == steamAppId, cancellationToken);
+        var game = await _games.GetBySteamIdAsync(steamAppId, cancellationToken);
 
         if (game is null)
         {
-            _logger.LogDebug("UserAchievementsSync skip app {AppId}: game missing", appId);
+            _logger.LogWarning("UserAchievementsSync skip app {AppId}: game missing from catalog", appId);
             return true;
         }
 
-        var rowExists = await _db.UsersGames
-            .AsNoTracking()
-            .AnyAsync(ug => ug.UserId == userId && ug.GameId == game.Id, cancellationToken);
+        var rowExists = await _usersGames.AnyForUserAndGameAsync(userId, game.Id, cancellationToken);
 
         // Fetch Steam outside any DB transaction so locks are not held across network I/O.
         GameSchema? schema = null;
@@ -95,17 +98,26 @@ public class UserAchievementsSyncHandler
         {
             schema = await _achievementFetcher.GetGameSchemaAsync(appId, cancellationToken);
             player = await _achievementFetcher.GetPlayerAchievementsAsync(steamId, appId, cancellationToken);
+            _logger.LogWarning(
+                "UserAchievementsSync Steam payloads for app {AppId}: schemaCount={SchemaCount}, playerSuccess={PlayerSuccess}, playerError={PlayerError}, playerCount={PlayerCount}",
+                appId,
+                schema?.Achievements?.Count ?? 0,
+                player?.Success,
+                player?.Error,
+                player?.Achievements?.Count ?? 0);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "UserAchievementsSync app {AppId}: HasCommunityVisibleStats={HasStats}; skipping Steam fetch",
+                appId,
+                game.HasCommunityVisibleStats);
         }
 
-        await using var tx = await _db.Database.BeginTransactionAsync(cancellationToken);
+        await using var tx = await _unitOfWork.BeginTransactionAsync(cancellationToken);
         try
         {
-            var usersGame = await _db.UsersGames
-                .FromSqlInterpolated($@"
-                    SELECT * FROM users_games
-                    WHERE ""UserId"" = {userId} AND ""GameId"" = {game.Id}
-                    FOR UPDATE SKIP LOCKED")
-                .FirstOrDefaultAsync(cancellationToken);
+            var usersGame = await _usersGames.LockForUpdateSkipLockedAsync(userId, game.Id, cancellationToken);
 
             if (usersGame is null)
             {
@@ -113,14 +125,14 @@ public class UserAchievementsSyncHandler
                 if (rowExists)
                 {
                     // Another worker holds the lock — they own wave progress for this game.
-                    _logger.LogDebug(
+                    _logger.LogWarning(
                         "UserAchievementsSync skip app {AppId} user {UserId}: locked by another worker",
                         appId,
                         userId);
                     return false;
                 }
 
-                _logger.LogDebug(
+                _logger.LogWarning(
                     "UserAchievementsSync skip app {AppId} user {UserId}: missing UsersGame row",
                     appId,
                     userId);
@@ -129,10 +141,13 @@ public class UserAchievementsSyncHandler
 
             if (IsAlreadySynced(usersGame))
             {
-                _logger.LogDebug(
-                    "UserAchievementsSync skip app {AppId} user {UserId}: already synced",
+                _logger.LogWarning(
+                    "UserAchievementsSync skip app {AppId} user {UserId}: already synced (SyncedAt={SyncedAt}, NeedsRefresh={NeedsRefresh}, Unavailable={Unavailable})",
                     appId,
-                    userId);
+                    userId,
+                    usersGame.AchievementsSyncedAt,
+                    usersGame.NeedsAchievementRefresh,
+                    usersGame.AchievementSyncUnavailable);
                 await tx.CommitAsync(cancellationToken);
                 return true;
             }
@@ -147,8 +162,14 @@ public class UserAchievementsSyncHandler
             await tx.CommitAsync(cancellationToken);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            _logger.LogError(
+                ex,
+                "UserAchievementsSync DB/sync failure for user {UserId} app {AppId}: {Message}",
+                userId,
+                appId,
+                ex.Message);
             await tx.RollbackAsync(cancellationToken);
             throw;
         }

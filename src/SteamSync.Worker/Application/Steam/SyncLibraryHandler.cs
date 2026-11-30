@@ -1,10 +1,9 @@
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SteamSync.Shared;
 using SteamSync.Shared.Messages;
 using SteamSync.Worker.Application.Steam.Interfaces;
+using SteamSync.Worker.Application.Users.Interfaces;
 using SteamSync.Worker.Infrastructure.Options;
-using SteamSync.Worker.Infrastructure.Persistence;
 
 namespace SteamSync.Worker.Application.Steam;
 
@@ -13,7 +12,7 @@ public class SyncLibraryHandler
     private readonly ISteamSyncService _steamSyncService;
     private readonly ISyncRepository _syncRepository;
     private readonly ISyncJobPublisher _publisher;
-    private readonly WorkerDbContext _db;
+    private readonly IUsersGameRepository _usersGames;
     private readonly SyncWorkerOptions _options;
     private readonly ILogger<SyncLibraryHandler> _logger;
 
@@ -21,14 +20,14 @@ public class SyncLibraryHandler
         ISteamSyncService steamSyncService,
         ISyncRepository syncRepository,
         ISyncJobPublisher publisher,
-        WorkerDbContext db,
+        IUsersGameRepository usersGames,
         IOptions<SyncWorkerOptions> options,
         ILogger<SyncLibraryHandler> logger)
     {
         _steamSyncService = steamSyncService;
         _syncRepository = syncRepository;
         _publisher = publisher;
-        _db = db;
+        _usersGames = usersGames;
         _options = options.Value;
         _logger = logger;
     }
@@ -47,15 +46,9 @@ public class SyncLibraryHandler
                 maxStoreEnrich: _options.MaxStoreEnrichPerLibrarySync,
                 cancellationToken);
 
-            var steamAppIds = await _db.UsersGames
-                .AsNoTracking()
-                .Where(ug => ug.UserId == job.UserId
-                    && ug.Game.HasCommunityVisibleStats == true
-                    && !ug.AchievementSyncUnavailable
-                    && (ug.AchievementsSyncedAt == null || ug.NeedsAchievementRefresh)
-                    && ug.Game.GameSteamId != null)
-                .Select(ug => ug.Game.GameSteamId)
-                .ToListAsync(cancellationToken);
+            var steamAppIds = await _usersGames.GetRemainingAchievementSyncSteamIdsAsync(
+                job.UserId,
+                cancellationToken);
 
             var appIds = SyncPipelineHelper.ParseSteamAppIds(steamAppIds)
                 .Distinct()

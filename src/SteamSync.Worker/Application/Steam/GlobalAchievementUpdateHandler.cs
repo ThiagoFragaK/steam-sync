@@ -1,26 +1,33 @@
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SteamSync.Shared.Messages;
+using SteamSync.Worker.Application.Achievements.Interfaces;
+using SteamSync.Worker.Application.Common.Interfaces;
+using SteamSync.Worker.Application.Games.Interfaces;
 using SteamSync.Worker.Application.Steam.Interfaces;
 using SteamSync.Worker.Infrastructure.Options;
-using SteamSync.Worker.Infrastructure.Persistence;
 
 namespace SteamSync.Worker.Application.Steam;
 
 public class GlobalAchievementUpdateHandler
 {
-    private readonly WorkerDbContext _db;
+    private readonly IGameRepository _games;
+    private readonly IAchievementRepository _achievements;
+    private readonly IUnitOfWork _unitOfWork;
     private readonly IAchievementFetcher _achievementFetcher;
     private readonly SyncWorkerOptions _options;
     private readonly ILogger<GlobalAchievementUpdateHandler> _logger;
 
     public GlobalAchievementUpdateHandler(
-        WorkerDbContext db,
+        IGameRepository games,
+        IAchievementRepository achievements,
+        IUnitOfWork unitOfWork,
         IAchievementFetcher achievementFetcher,
         IOptions<SyncWorkerOptions> options,
         ILogger<GlobalAchievementUpdateHandler> logger)
     {
-        _db = db;
+        _games = games;
+        _achievements = achievements;
+        _unitOfWork = unitOfWork;
         _achievementFetcher = achievementFetcher;
         _options = options.Value;
         _logger = logger;
@@ -34,8 +41,7 @@ public class GlobalAchievementUpdateHandler
         }
 
         var steamAppId = job.AppId.ToString();
-        var game = await _db.Games
-            .FirstOrDefaultAsync(g => g.GameSteamId == steamAppId, cancellationToken);
+        var game = await _games.GetTrackedBySteamIdAsync(steamAppId, cancellationToken);
 
         if (game is null)
         {
@@ -50,9 +56,7 @@ public class GlobalAchievementUpdateHandler
             return;
         }
 
-        var catalog = await _db.Achievements
-            .Where(a => a.GameId == game.Id)
-            .ToListAsync(cancellationToken);
+        var catalog = await _achievements.GetTrackedByGameIdAsync(game.Id, cancellationToken);
 
         if (catalog.Count == 0)
         {
@@ -62,7 +66,7 @@ public class GlobalAchievementUpdateHandler
             }
 
             game.GlobalPercentSyncedAt = DateTimeOffset.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
             _logger.LogDebug("Global percent for app {AppId}: schema has no achievements", job.AppId);
             return;
         }
@@ -92,7 +96,7 @@ public class GlobalAchievementUpdateHandler
         }
 
         game.GlobalPercentSyncedAt = DateTimeOffset.UtcNow;
-        await _db.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Updated global percentages for app {AppId}: {Updated}/{Catalog}",

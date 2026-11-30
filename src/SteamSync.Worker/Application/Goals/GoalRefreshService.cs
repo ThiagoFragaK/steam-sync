@@ -1,27 +1,36 @@
-using Microsoft.EntityFrameworkCore;
+using SteamSync.Worker.Application.Common.Interfaces;
 using SteamSync.Worker.Application.Goals.Interfaces;
+using SteamSync.Worker.Application.Users.Interfaces;
 using SteamSync.Worker.Domain.Entities;
 using SteamSync.Worker.Domain.Enums;
-using SteamSync.Worker.Infrastructure.Persistence;
 
 namespace SteamSync.Worker.Application.Goals;
 
 public class GoalRefreshService : IGoalRefreshService
 {
-    private readonly WorkerDbContext _db;
+    private readonly IGoalRepository _goals;
+    private readonly IUsersAchievementRepository _usersAchievements;
+    private readonly IUsersGameRepository _usersGames;
+    private readonly IUserRepository _users;
+    private readonly IUnitOfWork _unitOfWork;
 
-    public GoalRefreshService(WorkerDbContext db)
+    public GoalRefreshService(
+        IGoalRepository goals,
+        IUsersAchievementRepository usersAchievements,
+        IUsersGameRepository usersGames,
+        IUserRepository users,
+        IUnitOfWork unitOfWork)
     {
-        _db = db;
+        _goals = goals;
+        _usersAchievements = usersAchievements;
+        _usersGames = usersGames;
+        _users = users;
+        _unitOfWork = unitOfWork;
     }
 
     public async Task RefreshForGameAsync(int userId, int gameId, CancellationToken cancellationToken = default)
     {
-        var goal = await _db.Goals
-            .Include(g => g.GoalAchievements)
-            .FirstOrDefaultAsync(
-                g => g.UserId == userId && g.GameId == gameId && g.Status == GoalStatus.Active,
-                cancellationToken);
+        var goal = await _goals.GetActiveForUpdateAsync(userId, gameId, cancellationToken);
 
         if (goal is null)
         {
@@ -30,7 +39,7 @@ public class GoalRefreshService : IGoalRefreshService
 
         var currentPercent = await GetUserPercentageAsync(userId, gameId, cancellationToken);
         await RefreshGoalEntityAsync(goal, currentPercent, cancellationToken);
-        await _db.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
     private async Task RefreshGoalEntityAsync(Goal goal, decimal currentPercent, CancellationToken cancellationToken)
@@ -44,11 +53,11 @@ public class GoalRefreshService : IGoalRefreshService
         HashSet<int> unlockedIds = [];
         if (achievementIds.Count > 0)
         {
-            unlockedIds = (await _db.UsersAchievements
-                    .AsNoTracking()
-                    .Where(ua => ua.UserId == goal.UserId && ua.GameId == goal.GameId && achievementIds.Contains(ua.AchievementId))
-                    .Select(ua => ua.AchievementId)
-                    .ToListAsync(cancellationToken))
+            unlockedIds = (await _usersAchievements.GetUnlockedAchievementIdsAsync(
+                    goal.UserId,
+                    goal.GameId,
+                    achievementIds,
+                    cancellationToken))
                 .ToHashSet();
         }
 
@@ -75,7 +84,7 @@ public class GoalRefreshService : IGoalRefreshService
             goal.Status = GoalStatus.Completed;
             goal.CompletedAt = DateTimeOffset.UtcNow;
 
-            var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == goal.UserId, cancellationToken);
+            var user = await _users.GetTrackedByIdAsync(goal.UserId, cancellationToken);
             if (user is not null)
             {
                 user.ShowGoals = true;
@@ -85,11 +94,7 @@ public class GoalRefreshService : IGoalRefreshService
 
     private async Task<decimal> GetUserPercentageAsync(int userId, int gameId, CancellationToken cancellationToken)
     {
-        var percent = await _db.UsersGames
-            .AsNoTracking()
-            .Where(ug => ug.UserId == userId && ug.GameId == gameId)
-            .Select(ug => (decimal?)ug.AchievementsPercentage)
-            .FirstOrDefaultAsync(cancellationToken);
+        var percent = await _usersGames.GetAchievementPercentageAsync(userId, gameId, cancellationToken);
         return percent ?? 0m;
     }
 }

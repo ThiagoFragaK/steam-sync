@@ -1,13 +1,8 @@
 using Cronos;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SteamSync.Shared.Messages;
-using SteamSync.Worker.Infrastructure.Persistence;
-using SteamSync.Worker.Domain.Enums;
-using SteamSync.Worker.Application.Steam;
 using SteamSync.Worker.Application.Steam.Interfaces;
-using SteamSync.Worker.Infrastructure.Messaging;
-using SteamSync.Worker.Infrastructure.Messaging.Interfaces;
+using SteamSync.Worker.Application.Users.Interfaces;
 using SteamSync.Worker.Infrastructure.Options;
 
 namespace SteamSync.Worker.Workers;
@@ -65,19 +60,12 @@ public class DailyUpdateWorker : BackgroundService
         }
 
         await using var scope = _scopeFactory.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<WorkerDbContext>();
+        var users = scope.ServiceProvider.GetRequiredService<IUserRepository>();
         var publisher = scope.ServiceProvider.GetRequiredService<ISyncJobPublisher>();
 
-        var users = await db.Users.AsNoTracking()
-            .Where(u =>
-                u.Status == (int)StatusEnum.Active
-                || u.Status == (int)StatusEnum.FirstSync
-                || u.Status == (int)StatusEnum.Syncing)
-            .Where(u => u.SteamId != null)
-            .Select(u => new { u.Id, u.SteamId })
-            .ToListAsync(cancellationToken);
+        var eligible = await users.GetNightlyEligibleUsersAsync(cancellationToken);
 
-        foreach (var user in users)
+        foreach (var user in eligible)
         {
             await publisher.PublishAsync(new UserSyncJob
             {
@@ -85,13 +73,13 @@ public class DailyUpdateWorker : BackgroundService
                 Payload = new UserSyncPayload
                 {
                     UserId = user.Id,
-                    SteamId = user.SteamId!,
+                    SteamId = user.SteamId,
                     Priority = "low"
                 }
             }, cancellationToken);
         }
 
-        _logger.LogInformation("Enqueued daily sync for {Count} users", users.Count);
+        _logger.LogInformation("Enqueued daily sync for {Count} users", eligible.Count);
         _nextNightly = _nightlyCron.GetNextOccurrence(now, TimeZoneInfo.Utc);
     }
 }
