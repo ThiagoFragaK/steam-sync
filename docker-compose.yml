@@ -5,6 +5,10 @@ services:
       dockerfile: Dockerfile
     environment:
       DOTNET_ENVIRONMENT: ${DOTNET_ENVIRONMENT:-Production}
+      DOTNET_GCHeapHardLimitPercent: "60"
+      DOTNET_GCConserveMemory: "5"
+      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
+      SyncWorker__EnqueueGlobalPercentBackfillOnStartup: ${SyncWorker__EnqueueGlobalPercentBackfillOnStartup:-false}
       ConnectionStrings__Postgres: ${ConnectionStrings__Postgres:?Set ConnectionStrings__Postgres}
       SteamApi__ApiKey: ${STEAM_API_KEY:?Set STEAM_API_KEY}
       RabbitMQ__Host: ${RabbitMQ__Host:?Set RabbitMQ__Host}

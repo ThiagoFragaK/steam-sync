@@ -94,7 +94,8 @@ public abstract class RetryingQueueConsumer<TJob> : BackgroundService
 
         var consumer = new AsyncEventingBasicConsumer(channel);
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        stoppingToken.Register(() => tcs.TrySetResult());
+        // Dispose registration when this loop exits so reconnects do not accumulate callbacks.
+        using var _ = stoppingToken.Register(() => tcs.TrySetResult());
 
         consumer.ReceivedAsync += async (_, ea) =>
         {

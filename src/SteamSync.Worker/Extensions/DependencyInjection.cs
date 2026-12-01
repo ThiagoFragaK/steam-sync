@@ -91,10 +91,19 @@ public static class DependencyInjection
 
         services.AddOpenTelemetry()
             .ConfigureResource(r => r.AddService("steam-sync-worker"))
-            .WithMetrics(m => m
-                .AddMeter(SyncMetrics.MeterName)
-                .AddHttpClientInstrumentation()
-                .AddOtlpExporter());
+            .WithMetrics(m =>
+            {
+                m.AddMeter(SyncMetrics.MeterName)
+                    .AddHttpClientInstrumentation();
+
+                // Only export when an OTLP endpoint is configured; otherwise the default
+                // exporter retries against localhost and retains idle export state.
+                var otlpEndpoint = Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT");
+                if (!string.IsNullOrWhiteSpace(otlpEndpoint))
+                {
+                    m.AddOtlpExporter();
+                }
+            });
 
         return services;
     }
