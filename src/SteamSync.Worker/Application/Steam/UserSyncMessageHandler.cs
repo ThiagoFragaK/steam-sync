@@ -1,12 +1,9 @@
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SteamSync.Shared.Messages;
-using SteamSync.Worker.Infrastructure.Persistence;
 using SteamSync.Worker.Infrastructure.Metrics;
 using SteamSync.Worker.Infrastructure.Options;
-using SteamSync.Worker.Application.Steam;
 using SteamSync.Worker.Application.Steam.Interfaces;
-using SteamSync.Worker.Infrastructure.Steam;
+using SteamSync.Worker.Application.Users.Interfaces;
 
 namespace SteamSync.Worker.Application.Steam;
 
@@ -16,8 +13,7 @@ public class UserSyncMessageHandler
     private readonly ISteamSyncService _steamSyncService;
     private readonly ISyncRepository _syncRepository;
     private readonly ISyncJobPublisher _publisher;
-    private readonly WorkerDbContext _db;
-    private readonly SteamApiThrottle _steamGate;
+    private readonly IUsersGameRepository _usersGames;
     private readonly SyncWorkerOptions _options;
     private readonly ILogger<UserSyncMessageHandler> _logger;
 
@@ -25,16 +21,14 @@ public class UserSyncMessageHandler
         ISteamSyncService steamSyncService,
         ISyncRepository syncRepository,
         ISyncJobPublisher publisher,
-        WorkerDbContext db,
-        SteamApiThrottle steamGate,
+        IUsersGameRepository usersGames,
         IOptions<SyncWorkerOptions> options,
         ILogger<UserSyncMessageHandler> logger)
     {
         _steamSyncService = steamSyncService;
         _syncRepository = syncRepository;
         _publisher = publisher;
-        _db = db;
-        _steamGate = steamGate;
+        _usersGames = usersGames;
         _options = options.Value;
         _logger = logger;
     }
@@ -45,7 +39,7 @@ public class UserSyncMessageHandler
             ?? throw new InvalidOperationException("UserSyncJob.Payload is required.");
 
         var userId = payload.UserId;
-        var steamId = payload.SteamId;
+        var steamId = await _steamSyncService.ResolveBoundSteamIdAsync(userId, payload.SteamId, cancellationToken);
         var sw = System.Diagnostics.Stopwatch.StartNew();
 
         _logger.LogInformation(
@@ -57,74 +51,58 @@ public class UserSyncMessageHandler
 
         try
         {
-            await _steamGate.WaitAsync(cancellationToken);
-            try
-            {
-                var ownedCount = await _db.UsersGames.AsNoTracking()
-                    .CountAsync(ug => ug.UserId == userId, cancellationToken);
-                await _syncRepository.MarkSyncingAsync(userId, job.JobId, ownedCount, cancellationToken);
+            var ownedCount = await _usersGames.CountOwnedAsync(userId, cancellationToken);
+            await _syncRepository.MarkSyncingAsync(userId, job.JobId, ownedCount, cancellationToken);
 
-                var wasFull = false;
-                switch (job.JobType)
-                {
-                    case SyncJobTypes.FullLibraryResync:
-                        wasFull = true;
-                        await RunFullLibraryResyncAsync(userId, steamId, cancellationToken);
-                        break;
-                    case SyncJobTypes.RecentActivityOnly:
+            var wasFull = false;
+            switch (job.JobType)
+            {
+                case SyncJobTypes.FullLibraryResync:
+                    wasFull = true;
+                    await RunFullLibraryResyncAsync(userId, steamId, cancellationToken);
+                    break;
+                case SyncJobTypes.RecentActivityOnly:
+                    await RunRecentActivityAsync(userId, steamId, cancellationToken);
+                    break;
+                case SyncJobTypes.UserSync:
+                    if (payload.AppId is int appId)
+                    {
+                        await _steamSyncService.SyncGameAchievementsAsync(userId, steamId, appId, cancellationToken);
+                    }
+                    else
+                    {
                         await RunRecentActivityAsync(userId, steamId, cancellationToken);
-                        break;
-                    case SyncJobTypes.UserSync:
-                        if (payload.AppId is int appId)
-                        {
-                            await _steamSyncService.SyncGameAchievementsAsync(userId, steamId, appId, cancellationToken);
-                        }
-                        else
-                        {
-                            await RunRecentActivityAsync(userId, steamId, cancellationToken);
-                        }
-                        break;
-                    default:
-                        throw new InvalidOperationException($"Unknown JobType '{job.JobType}'");
-                }
-
-                await _steamSyncService.RecomputeUserAchievementStatsAsync(userId, cancellationToken);
-
-                var synced = await _db.UsersGames.AsNoTracking()
-                    .CountAsync(
-                        ug => ug.UserId == userId
-                            && ug.Game.HasCommunityVisibleStats == true
-                            && ug.AchievementsSyncedAt != null
-                            && !ug.AchievementSyncUnavailable,
-                        cancellationToken);
-                var total = await _db.UsersGames.AsNoTracking()
-                    .CountAsync(ug => ug.UserId == userId && ug.Game.HasCommunityVisibleStats == true, cancellationToken);
-
-                await _syncRepository.MarkCompleteAsync(userId, wasFull, synced, total, cancellationToken);
-
-                if (wasFull)
-                {
-                    await _syncRepository.TryActivateProvisioningUserAsync(userId, cancellationToken);
-                }
-
-                SyncMetrics.JobsProcessedTotal.Add(1);
-                _logger.LogInformation(
-                    "Job completed {JobId} user={UserId} progress=100% synced={Synced}/{Total}",
-                    job.JobId,
-                    userId,
-                    synced,
-                    total);
+                    }
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unknown JobType '{job.JobType}'");
             }
-            finally
+
+            await _steamSyncService.RecomputeUserAchievementStatsAsync(userId, cancellationToken);
+
+            var synced = await _usersGames.CountSyncedWithStatsAsync(userId, cancellationToken);
+            var total = await _usersGames.CountCommunityVisibleAsync(userId, cancellationToken);
+
+            await _syncRepository.MarkCompleteAsync(userId, wasFull, synced, total, cancellationToken);
+
+            if (wasFull)
             {
-                _steamGate.Release();
+                await _syncRepository.TryActivateProvisioningUserAsync(userId, cancellationToken);
             }
+
+            SyncMetrics.JobsProcessedTotal.Add(1);
+            _logger.LogInformation(
+                "Job completed {JobId} user={UserId} progress=100% synced={Synced}/{Total}",
+                job.JobId,
+                userId,
+                synced,
+                total);
         }
         catch (Exception ex)
         {
             SyncMetrics.JobsFailedTotal.Add(1);
             _logger.LogError(ex, "Job failed {JobId} user={UserId}", job.JobId, userId);
-            await _syncRepository.MarkFailedAsync(userId, ex.Message, cancellationToken);
+            // Failed status is set by the consumer only after retries are exhausted.
             throw;
         }
         finally
@@ -194,7 +172,7 @@ public class UserSyncMessageHandler
         {
             await _steamSyncService.SyncGameCompletionPercentageAsync(userId, steamId, appId, ct);
             done++;
-            var pct = total == 0 ? 100m : Math.Round((decimal)done / total * 50, 2); // priority = first half
+            var pct = total == 0 ? 100m : Math.Round((decimal)done / total * 50, 2);
             await _syncRepository.UpdateProgressAsync(userId, done, total, pct, ct);
             _logger.LogDebug("Priority progress user={UserId} {Done}/{Total} ({Pct}%)", userId, done, total, pct);
         }
@@ -226,15 +204,8 @@ public class UserSyncMessageHandler
             }
 
             var remaining = await _steamSyncService.CountEligibleCrawlGamesAsync(userId, ct);
-            var synced = await _db.UsersGames.AsNoTracking()
-                .CountAsync(
-                    ug => ug.UserId == userId
-                        && ug.Game.HasCommunityVisibleStats == true
-                        && ug.AchievementsSyncedAt != null
-                        && !ug.AchievementSyncUnavailable,
-                    ct);
-            var total = await _db.UsersGames.AsNoTracking()
-                .CountAsync(ug => ug.UserId == userId && ug.Game.HasCommunityVisibleStats == true, ct);
+            var synced = await _usersGames.CountSyncedWithStatsAsync(userId, ct);
+            var total = await _usersGames.CountCommunityVisibleAsync(userId, ct);
             var pct = total == 0 ? 100m : Math.Round((decimal)synced / total * 100, 2);
             await _syncRepository.UpdateProgressAsync(userId, synced, total, pct, ct);
 

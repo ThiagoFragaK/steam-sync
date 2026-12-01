@@ -4,9 +4,8 @@ using Microsoft.EntityFrameworkCore;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 using SteamSync.Shared.Messages;
-using SteamSync.Worker.Data;
-using SteamSync.Worker.Entities;
-using SteamSync.Worker.Messaging;
+using SteamSync.Worker.Domain.Entities;
+using SteamSync.Worker.Infrastructure.Persistence;
 using Testcontainers.PostgreSql;
 using Testcontainers.RabbitMq;
 

@@ -1,9 +1,8 @@
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SteamSync.Shared.Messages;
+using SteamSync.Worker.Application.Games.Interfaces;
 using SteamSync.Worker.Application.Steam.Interfaces;
 using SteamSync.Worker.Infrastructure.Options;
-using SteamSync.Worker.Infrastructure.Persistence;
 
 namespace SteamSync.Worker.Workers;
 
@@ -54,7 +53,7 @@ public sealed class GlobalPercentBackfillWorker : BackgroundService
     private async Task EnqueueBackfillAsync(CancellationToken cancellationToken)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<WorkerDbContext>();
+        var games = scope.ServiceProvider.GetRequiredService<IGameRepository>();
         var publisher = scope.ServiceProvider.GetRequiredService<ISyncJobPublisher>();
 
         var published = 0;
@@ -64,17 +63,7 @@ public sealed class GlobalPercentBackfillWorker : BackgroundService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var page = await db.Games
-                .AsNoTracking()
-                .Where(g => g.Id > lastId)
-                .Where(g => g.Achievements.Any())
-                .Where(g =>
-                    g.GlobalPercentSyncedAt == null
-                    || g.Achievements.Any(a => a.GlobalPercentage == null))
-                .OrderBy(g => g.Id)
-                .Select(g => new { g.Id, g.GameSteamId })
-                .Take(PageSize)
-                .ToListAsync(cancellationToken);
+            var page = await games.GetGlobalPercentBackfillPageAsync(lastId, PageSize, cancellationToken);
 
             if (page.Count == 0)
             {

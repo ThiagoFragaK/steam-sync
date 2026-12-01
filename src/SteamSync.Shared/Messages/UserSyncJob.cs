@@ -29,9 +29,6 @@ public class UserSyncPayload
 
     /// <summary>When set with JobType user_sync, syncs a single game's achievements.</summary>
     public int? AppId { get; set; }
-
-    /// <summary>When true (e.g. nightly), also crawl unsynced achievement percentages.</summary>
-    public bool IncludeCrawl { get; set; }
 }
 
 /// <summary>High-priority first sync after registration (recently played games).</summary>

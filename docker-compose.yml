@@ -4,12 +4,18 @@ services:
       context: .
       dockerfile: Dockerfile
     environment:
-      DOTNET_ENVIRONMENT: Development
-      ConnectionStrings__Postgres: ${ConnectionStrings__Postgres:-}
-      SteamApi__ApiKey: ${STEAM_API_KEY}
-      RabbitMQ__Host: ${RabbitMQ__Host:-host.docker.internal}
+      DOTNET_ENVIRONMENT: ${DOTNET_ENVIRONMENT:-Production}
+      ConnectionStrings__Postgres: ${ConnectionStrings__Postgres:?Set ConnectionStrings__Postgres}
+      SteamApi__ApiKey: ${STEAM_API_KEY:?Set STEAM_API_KEY}
+      RabbitMQ__Host: ${RabbitMQ__Host:?Set RabbitMQ__Host}
       RabbitMQ__Port: ${RabbitMQ__Port:-5672}
-      RabbitMQ__Username: ${RabbitMQ__Username:-}
-      RabbitMQ__Password: ${RabbitMQ__Password:-}
+      RabbitMQ__Username: ${RabbitMQ__Username:?Set RabbitMQ__Username}
+      RabbitMQ__Password: ${RabbitMQ__Password:?Set RabbitMQ__Password}
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f SteamSync.Worker >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s

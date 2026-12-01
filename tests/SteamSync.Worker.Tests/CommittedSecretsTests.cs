@@ -21,10 +21,12 @@ public class CommittedSecretsTests
         throw new InvalidOperationException("Could not locate SteamSync.slnx.");
     }
 
-    [Fact]
-    public void Tracked_worker_appsettings_must_not_embed_steam_api_key()
+    [Theory]
+    [InlineData("src/SteamSync.Worker/appsettings.json")]
+    [InlineData("appsettings.json")]
+    public void Tracked_appsettings_must_not_embed_steam_api_key(string relativePath)
     {
-        var path = Path.Combine(FindRepoRoot(), "src", "SteamSync.Worker", "appsettings.json");
+        var path = Path.Combine(FindRepoRoot(), relativePath.Replace('/', Path.DirectorySeparatorChar));
         Assert.True(File.Exists(path), path);
 
         using var doc = JsonDocument.Parse(File.ReadAllText(path));

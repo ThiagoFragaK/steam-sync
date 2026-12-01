@@ -40,76 +40,54 @@ public class AchievementFetcher : IAchievementFetcher
 
     public async Task<Player?> GetPlayerBySteamIdAsync(string steamId, CancellationToken cancellationToken = default)
     {
-        try
+        var url = $"/ISteamUser/GetPlayerSummaries/v0002/?key={_apiKey}&steamids={steamId}";
+        using var document = await GetJsonAsyncRequired(url, cancellationToken);
+        if (!TryGetProperty(document.RootElement, "response", out var response) ||
+            !TryGetProperty(response, "players", out var players) ||
+            players.ValueKind != JsonValueKind.Array ||
+            players.GetArrayLength() == 0)
         {
-            var url = $"/ISteamUser/GetPlayerSummaries/v0002/?key={_apiKey}&steamids={steamId}";
-            using var document = await GetJsonAsync(url, cancellationToken);
-            if (document is null)
-            {
-                return null;
-            }
-
-            if (!TryGetProperty(document.RootElement, "response", out var response) ||
-                !TryGetProperty(response, "players", out var players) ||
-                players.ValueKind != JsonValueKind.Array ||
-                players.GetArrayLength() == 0)
-            {
-                return null;
-            }
-
-            var player = players[0];
-            return new Player
-            {
-                SteamId = GetString(player, "steamid"),
-                PersonaName = GetString(player, "personaname"),
-                ProfileUrl = GetString(player, "profileurl"),
-                Avatar = GetString(player, "avatar"),
-                AvatarFull = GetString(player, "avatarfull"),
-                CommunityVisibilityState = GetInt(player, "communityvisibilitystate"),
-                PersonaState = GetInt(player, "personastate")
-            };
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error fetching player profile for Steam ID {SteamId}", steamId);
             return null;
         }
+
+        var player = players[0];
+        return new Player
+        {
+            SteamId = GetString(player, "steamid"),
+            PersonaName = GetString(player, "personaname"),
+            ProfileUrl = GetString(player, "profileurl"),
+            Avatar = GetString(player, "avatar"),
+            AvatarFull = GetString(player, "avatarfull"),
+            CommunityVisibilityState = GetInt(player, "communityvisibilitystate"),
+            PersonaState = GetInt(player, "personastate")
+        };
     }
 
     public async Task<IReadOnlyList<RecentlyPlayedGame>> GetRecentlyPlayedGamesAsync(string steamId, CancellationToken cancellationToken = default)
     {
-        try
+        var url = $"/IPlayerService/GetRecentlyPlayedGames/v0001/?key={_apiKey}&steamid={steamId}&format=json";
+        using var document = await GetJsonAsyncRequired(url, cancellationToken);
+        if (!TryGetProperty(document.RootElement, "response", out var response) ||
+            !TryGetProperty(response, "games", out var games) ||
+            games.ValueKind != JsonValueKind.Array)
         {
-            var url = $"/IPlayerService/GetRecentlyPlayedGames/v0001/?key={_apiKey}&steamid={steamId}&format=json";
-            using var document = await GetJsonAsync(url, cancellationToken);
-            if (document is null ||
-                !TryGetProperty(document.RootElement, "response", out var response) ||
-                !TryGetProperty(response, "games", out var games) ||
-                games.ValueKind != JsonValueKind.Array)
-            {
-                return [];
-            }
-
-            var result = new List<RecentlyPlayedGame>();
-            foreach (var game in games.EnumerateArray())
-            {
-                result.Add(new RecentlyPlayedGame
-                {
-                    AppId = GetInt(game, "appid") ?? 0,
-                    Name = GetString(game, "name"),
-                    Playtime2WeeksMinutes = GetInt(game, "playtime_2weeks") ?? 0,
-                    PlaytimeForeverMinutes = GetInt(game, "playtime_forever") ?? 0,
-                    ImgIconUrl = GetString(game, "img_icon_url")
-                });
-            }
-
-            return result;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error fetching recently played games for Steam ID {SteamId}", steamId);
             return [];
         }
+
+        var result = new List<RecentlyPlayedGame>();
+        foreach (var game in games.EnumerateArray())
+        {
+            result.Add(new RecentlyPlayedGame
+            {
+                AppId = GetInt(game, "appid") ?? 0,
+                Name = GetString(game, "name"),
+                Playtime2WeeksMinutes = GetInt(game, "playtime_2weeks") ?? 0,
+                PlaytimeForeverMinutes = GetInt(game, "playtime_forever") ?? 0,
+                ImgIconUrl = GetString(game, "img_icon_url")
+            });
+        }
+
+        return result;
     }
 
     public async Task<IReadOnlyList<OwnedGame>> GetOwnedGamesAsync(
@@ -117,194 +95,161 @@ public class AchievementFetcher : IAchievementFetcher
         IReadOnlyCollection<int>? appIdsFilter = null,
         CancellationToken cancellationToken = default)
     {
-        try
+        string url;
+        if (appIdsFilter is { Count: > 0 })
         {
-            string url;
-            if (appIdsFilter is { Count: > 0 })
+            var inputJson = JsonSerializer.Serialize(new
             {
-                var inputJson = JsonSerializer.Serialize(new
-                {
-                    steamid = steamId,
-                    include_appinfo = true,
-                    include_played_free_games = true,
-                    appids_filter = appIdsFilter.Where(id => id > 0).Distinct().ToArray()
-                });
-                url =
-                    $"/IPlayerService/GetOwnedGames/v0001/?key={_apiKey}&format=json&input_json={Uri.EscapeDataString(inputJson)}";
-            }
-            else
-            {
-                url =
-                    $"/IPlayerService/GetOwnedGames/v0001/?key={_apiKey}&steamid={steamId}&include_appinfo=true&include_played_free_games=true&format=json";
-            }
-
-            using var document = await GetJsonAsync(url, cancellationToken);
-            if (document is null ||
-                !TryGetProperty(document.RootElement, "response", out var response) ||
-                !TryGetProperty(response, "games", out var games) ||
-                games.ValueKind != JsonValueKind.Array)
-            {
-                return [];
-            }
-
-            var result = new List<OwnedGame>();
-            foreach (var game in games.EnumerateArray())
-            {
-                result.Add(new OwnedGame
-                {
-                    AppId = GetInt(game, "appid") ?? 0,
-                    Name = GetString(game, "name"),
-                    ImgIconUrl = GetString(game, "img_icon_url"),
-                    PlaytimeForeverMinutes = GetInt(game, "playtime_forever") ?? 0,
-                    LastPlayedUnix = GetLong(game, "rtime_last_played"),
-                    HasCommunityVisibleStats = GetBool(game, "has_community_visible_stats")
-                });
-            }
-
-            return result;
+                steamid = steamId,
+                include_appinfo = true,
+                include_played_free_games = true,
+                appids_filter = appIdsFilter.Where(id => id > 0).Distinct().ToArray()
+            });
+            url =
+                $"/IPlayerService/GetOwnedGames/v0001/?key={_apiKey}&format=json&input_json={Uri.EscapeDataString(inputJson)}";
         }
-        catch (Exception ex)
+        else
         {
-            _logger.LogError(ex, "Error fetching owned games for Steam ID {SteamId}", steamId);
+            url =
+                $"/IPlayerService/GetOwnedGames/v0001/?key={_apiKey}&steamid={steamId}&include_appinfo=true&include_played_free_games=true&format=json";
+        }
+
+        using var document = await GetJsonAsyncRequired(url, cancellationToken);
+        if (!TryGetProperty(document.RootElement, "response", out var response) ||
+            !TryGetProperty(response, "games", out var games) ||
+            games.ValueKind != JsonValueKind.Array)
+        {
             return [];
         }
+
+        var result = new List<OwnedGame>();
+        foreach (var game in games.EnumerateArray())
+        {
+            result.Add(new OwnedGame
+            {
+                AppId = GetInt(game, "appid") ?? 0,
+                Name = GetString(game, "name"),
+                ImgIconUrl = GetString(game, "img_icon_url"),
+                PlaytimeForeverMinutes = GetInt(game, "playtime_forever") ?? 0,
+                LastPlayedUnix = GetLong(game, "rtime_last_played"),
+                HasCommunityVisibleStats = GetBool(game, "has_community_visible_stats")
+            });
+        }
+
+        return result;
     }
 
     public async Task<PlayerAchievementsResult?> GetPlayerAchievementsAsync(string steamId, int appId, CancellationToken cancellationToken = default)
     {
-        try
+        var url = $"/ISteamUserStats/GetPlayerAchievements/v0001/?appid={appId}&key={_apiKey}&steamid={steamId}";
+        using var document = await GetJsonAsync(url, cancellationToken, requireSuccessStatusCode: false);
+        if (document is null || !TryGetProperty(document.RootElement, "playerstats", out var playerStats))
         {
-            var url = $"/ISteamUserStats/GetPlayerAchievements/v0001/?appid={appId}&key={_apiKey}&steamid={steamId}";
-            using var document = await GetJsonAsync(url, cancellationToken, requireSuccessStatusCode: false);
-            if (document is null || !TryGetProperty(document.RootElement, "playerstats", out var playerStats))
-            {
-                return null;
-            }
-
-            var success = GetBool(playerStats, "success");
-            var error = GetString(playerStats, "error");
-            var achievements = new List<PlayerAchievement>();
-            if (TryGetProperty(playerStats, "achievements", out var achievementArray) &&
-                achievementArray.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var achievement in achievementArray.EnumerateArray())
-                {
-                    achievements.Add(new PlayerAchievement
-                    {
-                        ApiName = GetString(achievement, "apiname"),
-                        Achieved = GetInt(achievement, "achieved") ?? 0,
-                        UnlockTimeUnix = GetLong(achievement, "unlocktime") ?? 0
-                    });
-                }
-            }
-
-            return new PlayerAchievementsResult
-            {
-                Success = success,
-                Error = error,
-                GameName = GetString(playerStats, "gameName"),
-                Achievements = achievements
-            };
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error fetching player achievements for Steam ID {SteamId}, App ID {AppId}", steamId, appId);
             return null;
         }
+
+        var success = GetBool(playerStats, "success");
+        var error = GetString(playerStats, "error");
+        var achievements = new List<PlayerAchievement>();
+        if (TryGetProperty(playerStats, "achievements", out var achievementArray) &&
+            achievementArray.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var achievement in achievementArray.EnumerateArray())
+            {
+                achievements.Add(new PlayerAchievement
+                {
+                    ApiName = GetString(achievement, "apiname"),
+                    Achieved = GetInt(achievement, "achieved") ?? 0,
+                    UnlockTimeUnix = GetLong(achievement, "unlocktime") ?? 0
+                });
+            }
+        }
+
+        return new PlayerAchievementsResult
+        {
+            Success = success,
+            Error = error,
+            GameName = GetString(playerStats, "gameName"),
+            Achievements = achievements
+        };
     }
 
     public async Task<GameSchema?> GetGameSchemaAsync(int appId, CancellationToken cancellationToken = default)
     {
-        try
+        var url = $"/ISteamUserStats/GetSchemaForGame/v2/?key={_apiKey}&appid={appId}&l=english";
+        using var document = await GetJsonAsync(url, cancellationToken, requireSuccessStatusCode: false);
+        if (document is null)
         {
-            var url = $"/ISteamUserStats/GetSchemaForGame/v2/?key={_apiKey}&appid={appId}&l=english";
-            using var document = await GetJsonAsync(url, cancellationToken, requireSuccessStatusCode: false);
-            if (document is null)
-            {
-                return null;
-            }
-
-            var root = document.RootElement.Clone();
-            if (!TryGetProperty(root, "game", out var game))
-            {
-                return null;
-            }
-
-            var achievements = new List<GameSchemaAchievement>();
-            if (TryGetProperty(game, "availableGameStats", out var stats) &&
-                TryGetProperty(stats, "achievements", out var achievementArray) &&
-                achievementArray.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var achievement in achievementArray.EnumerateArray())
-                {
-                    achievements.Add(new GameSchemaAchievement
-                    {
-                        Name = GetString(achievement, "name"),
-                        DisplayName = GetString(achievement, "displayName"),
-                        Hidden = GetInt(achievement, "hidden") ?? 0,
-                        Description = GetString(achievement, "description"),
-                        Icon = GetString(achievement, "icon"),
-                        IconGray = GetString(achievement, "icongray")
-                    });
-                }
-            }
-
-            return new GameSchema
-            {
-                GameName = GetString(game, "gameName"),
-                Achievements = achievements
-            };
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error fetching game schema for App ID {AppId}", appId);
             return null;
         }
+
+        var root = document.RootElement.Clone();
+        if (!TryGetProperty(root, "game", out var game))
+        {
+            return null;
+        }
+
+        var achievements = new List<GameSchemaAchievement>();
+        if (TryGetProperty(game, "availableGameStats", out var stats) &&
+            TryGetProperty(stats, "achievements", out var achievementArray) &&
+            achievementArray.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var achievement in achievementArray.EnumerateArray())
+            {
+                achievements.Add(new GameSchemaAchievement
+                {
+                    Name = GetString(achievement, "name"),
+                    DisplayName = GetString(achievement, "displayName"),
+                    Hidden = GetInt(achievement, "hidden") ?? 0,
+                    Description = GetString(achievement, "description"),
+                    Icon = GetString(achievement, "icon"),
+                    IconGray = GetString(achievement, "icongray")
+                });
+            }
+        }
+
+        return new GameSchema
+        {
+            GameName = GetString(game, "gameName"),
+            Achievements = achievements
+        };
     }
 
     public async Task<IReadOnlyList<GlobalAchievementPercentage>?> GetGlobalAchievementPercentagesAsync(
         int appId,
         CancellationToken cancellationToken = default)
     {
-        try
+        var url = $"/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v0002/?gameid={appId}&format=json";
+        using var document = await GetJsonAsync(url, cancellationToken, requireSuccessStatusCode: false);
+        if (document is null)
         {
-            var url = $"/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v0002/?gameid={appId}&format=json";
-            using var document = await GetJsonAsync(url, cancellationToken, requireSuccessStatusCode: false);
-            if (document is null)
-            {
-                return null;
-            }
-
-            if (!TryGetProperty(document.RootElement, "achievementpercentages", out var percentages) ||
-                !TryGetProperty(percentages, "achievements", out var achievementArray) ||
-                achievementArray.ValueKind != JsonValueKind.Array)
-            {
-                return [];
-            }
-
-            var results = new List<GlobalAchievementPercentage>();
-            foreach (var achievement in achievementArray.EnumerateArray())
-            {
-                var percent = GetDecimal(achievement, "percent");
-                if (percent is null)
-                {
-                    continue;
-                }
-
-                results.Add(new GlobalAchievementPercentage
-                {
-                    Name = GetString(achievement, "name"),
-                    Percent = percent.Value
-                });
-            }
-
-            return results;
+            throw new SteamTransientException($"Steam global achievement percentages unavailable for app {appId}.");
         }
-        catch (Exception ex)
+
+        if (!TryGetProperty(document.RootElement, "achievementpercentages", out var percentages) ||
+            !TryGetProperty(percentages, "achievements", out var achievementArray) ||
+            achievementArray.ValueKind != JsonValueKind.Array)
         {
-            _logger.LogError(ex, "Error fetching global achievement percentages for App ID {AppId}", appId);
-            return null;
+            return [];
         }
+
+        var results = new List<GlobalAchievementPercentage>();
+        foreach (var achievement in achievementArray.EnumerateArray())
+        {
+            var percent = GetDecimal(achievement, "percent");
+            if (percent is null)
+            {
+                continue;
+            }
+
+            results.Add(new GlobalAchievementPercentage
+            {
+                Name = GetString(achievement, "name"),
+                Percent = percent.Value
+            });
+        }
+
+        return results;
     }
 
     public async Task<StoreGame?> GetStoreGameDetailsAsync(int appId, CancellationToken cancellationToken = default)
@@ -312,9 +257,8 @@ public class AchievementFetcher : IAchievementFetcher
         try
         {
             var url = $"{StoreApiBaseUrl}/appdetails?appids={appId}";
-            using var document = await GetJsonAsync(url, cancellationToken);
-            if (document is null ||
-                !TryGetProperty(document.RootElement, appId.ToString(), out var appElement) ||
+            using var document = await GetJsonAsyncRequired(url, cancellationToken);
+            if (!TryGetProperty(document.RootElement, appId.ToString(), out var appElement) ||
                 !GetBool(appElement, "success") ||
                 !TryGetProperty(appElement, "data", out var data))
             {
@@ -329,13 +273,25 @@ public class AchievementFetcher : IAchievementFetcher
                 Publishers = GetStringArray(data, "publishers")
             };
         }
-        catch (Exception ex)
+        catch (SteamTransientException)
         {
-            _logger.LogError(ex, "Error fetching store details for App ID {AppId}", appId);
+            // Store enrich is best-effort; surface transient failures to caller only via null.
             return null;
         }
     }
 
+    private async Task<JsonDocument> GetJsonAsyncRequired(string url, CancellationToken cancellationToken)
+    {
+        var document = await GetJsonAsync(url, cancellationToken, requireSuccessStatusCode: true);
+        return document
+            ?? throw new SteamTransientException("Steam returned an empty response.");
+    }
+
+    /// <summary>
+    /// Fetches JSON under the HTTP throttle. Throws <see cref="SteamTransientException"/> on transport
+    /// or retryable HTTP failures so callers do not treat errors as empty Steam data.
+    /// When <paramref name="requireSuccessStatusCode"/> is false, 4xx responses return null (permanent miss).
+    /// </summary>
     private async Task<JsonDocument?> GetJsonAsync(string url, CancellationToken cancellationToken, bool requireSuccessStatusCode = true)
     {
         await _steamGate.WaitAsync(cancellationToken);
@@ -345,10 +301,17 @@ public class AchievementFetcher : IAchievementFetcher
                 url,
                 HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken);
-            if (requireSuccessStatusCode && !response.IsSuccessStatusCode)
+
+            var code = (int)response.StatusCode;
+            if (!response.IsSuccessStatusCode)
             {
-                _logger.LogWarning("Steam request failed with {StatusCode}", response.StatusCode);
-                return null;
+                if (!requireSuccessStatusCode && code is >= 400 and < 500 and not 429)
+                {
+                    _logger.LogWarning("Steam soft-fail {StatusCode} for {Url}", response.StatusCode, url);
+                    return null;
+                }
+
+                throw new SteamTransientException($"Steam request failed with {(int)response.StatusCode} {response.StatusCode}.");
             }
 
             try
@@ -358,9 +321,20 @@ public class AchievementFetcher : IAchievementFetcher
             }
             catch (JsonException ex)
             {
-                _logger.LogWarning(ex, "Steam response was not valid JSON");
-                return null;
+                throw new SteamTransientException("Steam response was not valid JSON.", ex);
             }
+        }
+        catch (SteamTransientException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new SteamTransientException("Steam HTTP request failed.", ex);
         }
         finally
         {

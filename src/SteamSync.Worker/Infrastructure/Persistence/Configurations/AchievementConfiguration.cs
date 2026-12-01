@@ -26,10 +26,10 @@ public class AchievementConfiguration : IEntityTypeConfiguration<Achievement>
             .HasMaxLength(1000);
 
         builder.Property(e => e.ImageUrlLock)
-            .HasMaxLength(40);
+            .HasMaxLength(90);
 
         builder.Property(e => e.ImageUrlUnlock)
-            .HasMaxLength(40);
+            .HasMaxLength(90);
 
         builder.Property(e => e.GlobalPercentage)
             .HasPrecision(5, 2);

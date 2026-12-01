@@ -1,15 +1,13 @@
-using SteamSync.Worker.Infrastructure.Persistence;
 using SteamSync.Worker.Domain.Entities;
-using SteamSync.Worker.Domain.Enums;
-using SteamSync.Worker.Domain.Interfaces;
-using SteamSync.Worker.Infrastructure.Options;
+using SteamSync.Worker.Application.Achievements.Interfaces;
 using SteamSync.Worker.Application.Common;
+using SteamSync.Worker.Application.Common.Interfaces;
+using SteamSync.Worker.Application.Games.Interfaces;
 using SteamSync.Worker.Application.Goals.Interfaces;
-using SteamSync.Worker.Application.Steam;
 using SteamSync.Worker.Application.Steam.Interfaces;
-using SteamSync.Worker.Infrastructure.Steam;
+using SteamSync.Worker.Application.Users.Interfaces;
+using SteamSync.Worker.Infrastructure.Options;
 using SteamSync.Worker.Infrastructure.Steam.Models;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Options;
 
@@ -19,7 +17,13 @@ public class SteamSyncService : ISteamSyncService
 {
     private const int LibraryBatchSize = 250;
 
-    private readonly WorkerDbContext _db;
+    private readonly IUserRepository _users;
+    private readonly IGameRepository _games;
+    private readonly IUsersGameRepository _usersGames;
+    private readonly IAchievementRepository _achievements;
+    private readonly IUsersAchievementRepository _usersAchievements;
+    private readonly IGoalRepository _goalsRepo;
+    private readonly IUnitOfWork _unitOfWork;
     private readonly IAchievementFetcher _achievementFetcher;
     private readonly IGoalRefreshService _goals;
     private readonly IMemoryCache _cache;
@@ -27,19 +31,52 @@ public class SteamSyncService : ISteamSyncService
     private readonly ILogger<SteamSyncService> _logger;
 
     public SteamSyncService(
-        WorkerDbContext db,
+        IUserRepository users,
+        IGameRepository games,
+        IUsersGameRepository usersGames,
+        IAchievementRepository achievements,
+        IUsersAchievementRepository usersAchievements,
+        IGoalRepository goalsRepo,
+        IUnitOfWork unitOfWork,
         IAchievementFetcher achievementFetcher,
         IGoalRefreshService goals,
         IMemoryCache cache,
         IOptions<SyncWorkerOptions> options,
         ILogger<SteamSyncService> logger)
     {
-        _db = db;
+        _users = users;
+        _games = games;
+        _usersGames = usersGames;
+        _achievements = achievements;
+        _usersAchievements = usersAchievements;
+        _goalsRepo = goalsRepo;
+        _unitOfWork = unitOfWork;
         _achievementFetcher = achievementFetcher;
         _goals = goals;
         _cache = cache;
         _options = options.Value;
         _logger = logger;
+    }
+
+    public async Task<string> ResolveBoundSteamIdAsync(
+        int userId,
+        string? claimedSteamId,
+        CancellationToken cancellationToken = default)
+    {
+        var user = await _users.GetByIdAsync(userId, cancellationToken)
+            ?? throw new InvalidOperationException($"User {userId} was not found.");
+
+        if (string.IsNullOrWhiteSpace(user.SteamId))
+        {
+            throw new InvalidOperationException($"User {userId} has no linked SteamId.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(claimedSteamId))
+        {
+            EnsureSteamIdMatchesUser(user, claimedSteamId);
+        }
+
+        return user.SteamId.Trim();
     }
 
     public async Task SyncLibraryAsync(
@@ -49,15 +86,10 @@ public class SteamSyncService : ISteamSyncService
         int maxStoreEnrich = 5,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(steamId))
-        {
-            throw new ArgumentException("steamId is required.", nameof(steamId));
-        }
+        steamId = await ResolveBoundSteamIdAsync(userId, steamId, cancellationToken);
 
-        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken)
+        var user = await _users.GetTrackedByIdAsync(userId, cancellationToken)
             ?? throw new InvalidOperationException($"User {userId} was not found.");
-
-        EnsureSteamIdMatchesUser(user, steamId);
 
         var recentGames = await _achievementFetcher.GetRecentlyPlayedGamesAsync(steamId, cancellationToken);
         var byAppId = new Dictionary<int, SyncGameInput>();
@@ -143,8 +175,8 @@ public class SteamSyncService : ISteamSyncService
         if (byAppId.Count == 0)
         {
             user.Playtime2WeeksMinutes = playtime2Weeks;
-            await _db.SaveChangesAsync(cancellationToken);
-            _db.ChangeTracker.Clear();
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            _unitOfWork.ClearChangeTracker();
             _cache.Remove(RecentGamesCacheKeys.ForSteamId(steamId));
             _logger.LogInformation(
                 "Synced library ({Scope}) for user {UserId}: 0 games",
@@ -162,24 +194,23 @@ public class SteamSyncService : ISteamSyncService
         {
             var batch = inputs.Skip(offset).Take(LibraryBatchSize).ToList();
             var steamIds = batch.Select(i => i.AppId.ToString()).ToList();
-            var existingGames = await LoadGamesBySteamIdsAsync(steamIds, cancellationToken);
+            var existingGames = await _games.GetTrackedBySteamIdsAsync(steamIds, cancellationToken);
             var gamesBySteamId = existingGames.ToDictionary(g => g.GameSteamId, StringComparer.Ordinal);
 
             foreach (var input in batch)
             {
                 var steamAppId = input.AppId.ToString();
                 var iconHash = SteamMediaUrls.ToStorageHash(input.ImageUrl);
+                var name = string.IsNullOrWhiteSpace(input.Name) ? steamAppId : input.Name.Trim();
+
                 if (!gamesBySteamId.TryGetValue(steamAppId, out var game))
                 {
-                    game = new Game
-                    {
-                        GameSteamId = steamAppId,
-                        Name = string.IsNullOrWhiteSpace(input.Name) ? steamAppId : input.Name.Trim(),
-                        ImageUrl = iconHash,
-                        HasCommunityVisibleStats = input.HasCommunityVisibleStats
-                    };
-                    _db.Games.Add(game);
-                    gamesBySteamId[steamAppId] = game;
+                    await _games.UpsertBySteamIdAsync(
+                        steamAppId,
+                        name,
+                        iconHash,
+                        input.HasCommunityVisibleStats,
+                        cancellationToken);
                 }
                 else
                 {
@@ -199,22 +230,40 @@ public class SteamSyncService : ISteamSyncService
                     }
                 }
 
-                if (storeEnrichBudget > 0 && NeedsStoreEnrichment(game))
+                if (storeEnrichBudget > 0)
                 {
-                    await EnrichGameFromStoreIfNeededAsync(game, input.AppId, cancellationToken);
-                    storeEnrichBudget--;
+                    game ??= gamesBySteamId.GetValueOrDefault(steamAppId);
+                    if (game is null)
+                    {
+                        var reloaded = await _games.GetTrackedBySteamIdsAsync([steamAppId], cancellationToken);
+                        game = reloaded.FirstOrDefault();
+                        if (game is not null)
+                        {
+                            gamesBySteamId[steamAppId] = game;
+                        }
+                    }
+
+                    if (game is not null && NeedsStoreEnrichment(game))
+                    {
+                        await EnrichGameFromStoreIfNeededAsync(game, input.AppId, cancellationToken);
+                        storeEnrichBudget--;
+                    }
                 }
             }
 
-            await _db.SaveChangesAsync(cancellationToken);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
 
-            foreach (var (steamAppId, game) in gamesBySteamId)
+            var refreshed = await _games.GetTrackedBySteamIdsAsync(
+                batch.Select(i => i.AppId.ToString()).ToList(),
+                cancellationToken);
+            foreach (var game in refreshed)
             {
-                gameIdBySteamId[steamAppId] = game.Id;
+                gamesBySteamId[game.GameSteamId] = game;
+                gameIdBySteamId[game.GameSteamId] = game.Id;
                 hasStatsByGameId[game.Id] = game.HasCommunityVisibleStats == true;
             }
 
-            _db.ChangeTracker.Clear();
+            _unitOfWork.ClearChangeTracker();
         }
 
         for (var offset = 0; offset < inputs.Count; offset += LibraryBatchSize)
@@ -225,7 +274,10 @@ public class SteamSyncService : ISteamSyncService
                 .Distinct()
                 .ToList();
 
-            var existingUsersGames = await LoadUsersGamesByGameIdsAsync(userId, gameIds, cancellationToken);
+            var existingUsersGames = await _usersGames.GetTrackedByUserAndGameIdsAsync(
+                userId,
+                gameIds,
+                cancellationToken);
             var usersGamesByGameId = existingUsersGames.ToDictionary(ug => ug.GameId);
 
             foreach (var input in batch)
@@ -242,7 +294,7 @@ public class SteamSyncService : ISteamSyncService
                         AchievementsPercentage = 0,
                         NeedsAchievementRefresh = hasStats
                     };
-                    _db.UsersGames.Add(usersGame);
+                    _usersGames.Add(usersGame);
                     usersGamesByGameId[gameId] = usersGame;
                 }
                 else
@@ -264,15 +316,15 @@ public class SteamSyncService : ISteamSyncService
                 }
             }
 
-            await _db.SaveChangesAsync(cancellationToken);
-            _db.ChangeTracker.Clear();
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            _unitOfWork.ClearChangeTracker();
         }
 
-        user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken)
+        user = await _users.GetTrackedByIdAsync(userId, cancellationToken)
             ?? throw new InvalidOperationException($"User {userId} was not found.");
         user.Playtime2WeeksMinutes = playtime2Weeks;
-        await _db.SaveChangesAsync(cancellationToken);
-        _db.ChangeTracker.Clear();
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        _unitOfWork.ClearChangeTracker();
 
         _cache.Remove(RecentGamesCacheKeys.ForSteamId(steamId));
 
@@ -295,17 +347,17 @@ public class SteamSyncService : ISteamSyncService
             return false;
         }
 
+        steamId = await ResolveBoundSteamIdAsync(userId, steamId, cancellationToken);
+
         var steamAppId = appId.ToString();
-        var game = await _db.Games
-            .FirstOrDefaultAsync(g => g.GameSteamId == steamAppId, cancellationToken);
+        var game = await _games.GetTrackedBySteamIdAsync(steamAppId, cancellationToken);
 
         if (game is null || game.HasCommunityVisibleStats != true)
         {
             return false;
         }
 
-        var usersGame = await _db.UsersGames
-            .FirstOrDefaultAsync(ug => ug.UserId == userId && ug.GameId == game.Id, cancellationToken);
+        var usersGame = await _usersGames.GetTrackedByUserAndGameAsync(userId, game.Id, cancellationToken);
 
         if (usersGame is null)
         {
@@ -323,7 +375,7 @@ public class SteamSyncService : ISteamSyncService
             usersGame.AchievementSyncUnavailable = true;
             usersGame.NeedsAchievementRefresh = false;
             usersGame.AchievementsSyncedAt = DateTimeOffset.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
             return false;
         }
 
@@ -336,7 +388,8 @@ public class SteamSyncService : ISteamSyncService
         usersGame.NeedsAchievementRefresh = false;
         usersGame.AchievementSyncUnavailable = false;
 
-        await _db.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
+        await _goals.RefreshForGameAsync(userId, game.Id, cancellationToken);
         return true;
     }
 
@@ -360,9 +413,10 @@ public class SteamSyncService : ISteamSyncService
             return;
         }
 
+        steamId = await ResolveBoundSteamIdAsync(userId, steamId, cancellationToken);
+
         var steamAppId = appId.ToString();
-        var game = await _db.Games
-            .FirstOrDefaultAsync(g => g.GameSteamId == steamAppId, cancellationToken);
+        var game = await _games.GetTrackedBySteamIdAsync(steamAppId, cancellationToken);
 
         if (game is null || game.HasCommunityVisibleStats != true)
         {
@@ -372,8 +426,7 @@ public class SteamSyncService : ISteamSyncService
             return;
         }
 
-        var usersGame = await _db.UsersGames
-            .FirstOrDefaultAsync(ug => ug.UserId == userId && ug.GameId == game.Id, cancellationToken);
+        var usersGame = await _usersGames.GetTrackedByUserAndGameAsync(userId, game.Id, cancellationToken);
 
         if (usersGame is null)
         {
@@ -387,7 +440,7 @@ public class SteamSyncService : ISteamSyncService
         var schemaTtl = TimeSpan.FromDays(Math.Max(1, _options.SchemaTtlDays));
         var schemaFresh = game.SchemaSyncedAt.HasValue
             && game.SchemaSyncedAt.Value > DateTimeOffset.UtcNow - schemaTtl
-            && await _db.Achievements.AnyAsync(a => a.GameId == game.Id, cancellationToken);
+            && await _achievements.AnyForGameAsync(game.Id, cancellationToken);
 
         Dictionary<string, Achievement>? catalogByApiName = null;
 
@@ -401,13 +454,12 @@ public class SteamSyncService : ISteamSyncService
                 .Select(g => g.First())
                 .ToList();
 
-            var existingCatalog = await _db.Achievements
-                .Where(a => a.GameId == game.Id)
-                .ToListAsync(cancellationToken);
+            var existingCatalog = await _achievements.GetTrackedByGameIdAsync(game.Id, cancellationToken);
 
             catalogByApiName = existingCatalog
                 .ToDictionary(a => a.ApiName, StringComparer.OrdinalIgnoreCase);
 
+            var oversizedIcons = 0;
             foreach (var schemaRow in schemaAchievements)
             {
                 var apiName = schemaRow.Name!.Trim();
@@ -423,7 +475,7 @@ public class SteamSyncService : ISteamSyncService
                         GameId = game.Id,
                         ApiName = apiName
                     };
-                    _db.Achievements.Add(achievement);
+                    _achievements.Add(achievement);
                     catalogByApiName[apiName] = achievement;
                 }
 
@@ -435,10 +487,52 @@ public class SteamSyncService : ISteamSyncService
                     : schemaRow.Description;
                 achievement.ImageUrlLock = SteamMediaUrls.ToStorageHash(schemaRow.IconGray);
                 achievement.ImageUrlUnlock = SteamMediaUrls.ToStorageHash(schemaRow.Icon);
+
+                var lockLen = achievement.ImageUrlLock?.Length ?? 0;
+                var unlockLen = achievement.ImageUrlUnlock?.Length ?? 0;
+                if (lockLen > SteamMediaUrls.MaxStorageHashLength
+                    || unlockLen > SteamMediaUrls.MaxStorageHashLength)
+                {
+                    oversizedIcons++;
+                    if (oversizedIcons <= 3)
+                    {
+                        _logger.LogWarning(
+                            "Schema icon stem too long for app {AppId} apiName={ApiName}: lockLen={LockLen} unlockLen={UnlockLen} lock='{Lock}' unlock='{Unlock}' rawIcon='{RawIcon}' rawGray='{RawGray}'",
+                            appId,
+                            apiName,
+                            lockLen,
+                            unlockLen,
+                            achievement.ImageUrlLock,
+                            achievement.ImageUrlUnlock,
+                            schemaRow.Icon,
+                            schemaRow.IconGray);
+                    }
+                }
             }
 
+            _logger.LogWarning(
+                "Persisting schema for app {AppId}: schemaRows={SchemaRows}, catalogSize={CatalogSize}, oversizedIcons={OversizedIcons}",
+                appId,
+                schemaAchievements.Count,
+                catalogByApiName.Count,
+                oversizedIcons);
+
             game.SchemaSyncedAt = DateTimeOffset.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await _unitOfWork.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed saving achievement catalog for app {AppId} ({Count} rows, {Oversized} oversized icons): {Message}",
+                    appId,
+                    catalogByApiName.Count,
+                    oversizedIcons,
+                    ex.Message);
+                throw;
+            }
         }
 
         var playerResult = prefetchedPlayer
@@ -453,8 +547,8 @@ public class SteamSyncService : ISteamSyncService
             usersGame.AchievementSyncUnavailable = true;
             usersGame.NeedsAchievementRefresh = false;
             usersGame.AchievementsSyncedAt = DateTimeOffset.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
-            _db.ChangeTracker.Clear();
+            await _unitOfWork.SaveChangesAsync(cancellationToken);
+            _unitOfWork.ClearChangeTracker();
             return;
         }
 
@@ -472,18 +566,16 @@ public class SteamSyncService : ISteamSyncService
         }
         else
         {
-            var refreshedCatalog = await _db.Achievements
-                .Where(a => a.GameId == game.Id)
-                .Select(a => new { a.ApiName, a.Id })
-                .ToListAsync(cancellationToken);
+            var refreshedCatalog = await _achievements.GetApiNameIdPairsAsync(game.Id, cancellationToken);
             achievementIdsByApiName = refreshedCatalog
                 .ToDictionary(a => a.ApiName, a => a.Id, StringComparer.OrdinalIgnoreCase);
             totalAchievements = refreshedCatalog.Count;
         }
 
-        var existingUnlocks = await _db.UsersAchievements
-            .Where(ua => ua.UserId == userId && ua.GameId == game.Id)
-            .ToListAsync(cancellationToken);
+        var existingUnlocks = await _usersAchievements.GetTrackedByUserAndGameAsync(
+            userId,
+            game.Id,
+            cancellationToken);
 
         var unlocksByAchievementId = existingUnlocks.ToDictionary(ua => ua.AchievementId);
         var unlockedAchievementIds = new HashSet<int>();
@@ -505,7 +597,7 @@ public class SteamSyncService : ISteamSyncService
                     GameId = game.Id,
                     AchievementId = achievementId
                 };
-                _db.UsersAchievements.Add(usersAchievement);
+                _usersAchievements.Add(usersAchievement);
             }
 
             usersAchievement.UnlockDate = playerRow.UnlockTimeUnix > 0
@@ -515,7 +607,7 @@ public class SteamSyncService : ISteamSyncService
 
         foreach (var stale in existingUnlocks.Where(ua => !unlockedAchievementIds.Contains(ua.AchievementId)))
         {
-            _db.UsersAchievements.Remove(stale);
+            _usersAchievements.Remove(stale);
         }
 
         if (totalAchievements == 0)
@@ -534,9 +626,9 @@ public class SteamSyncService : ISteamSyncService
         usersGame.NeedsAchievementRefresh = false;
         usersGame.AchievementSyncUnavailable = false;
 
-        await _db.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
         await _goals.RefreshForGameAsync(userId, game.Id, cancellationToken);
-        _db.ChangeTracker.Clear();
+        _unitOfWork.ClearChangeTracker();
 
         _logger.LogInformation(
             "Synced achievements for user {UserId} app {AppId}: {Unlocked}/{Total}",
@@ -571,32 +663,23 @@ public class SteamSyncService : ISteamSyncService
             }
             finally
             {
-                _db.ChangeTracker.Clear();
+                _unitOfWork.ClearChangeTracker();
             }
         }
 
         await RecomputeUserAchievementStatsAsync(userId, cancellationToken);
-        _db.ChangeTracker.Clear();
+        _unitOfWork.ClearChangeTracker();
     }
 
     public async Task RecomputeUserAchievementStatsAsync(int userId, CancellationToken cancellationToken = default)
     {
-        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
+        var user = await _users.GetTrackedByIdAsync(userId, cancellationToken);
         if (user is null)
         {
             return;
         }
 
-        var statsRows = await _db.UsersGames
-            .AsNoTracking()
-            .Where(ug => ug.UserId == userId && ug.Game.HasCommunityVisibleStats == true)
-            .Select(ug => new
-            {
-                ug.AchievementsSyncedAt,
-                ug.AchievementsPercentage,
-                ug.AchievementSyncUnavailable
-            })
-            .ToListAsync(cancellationToken);
+        var statsRows = await _usersGames.GetAchievementStatsRowsAsync(userId, cancellationToken);
 
         var ownedWithStats = statsRows.Count;
         var synced = statsRows.Count(r => r.AchievementsSyncedAt != null && !r.AchievementSyncUnavailable);
@@ -613,7 +696,7 @@ public class SteamSyncService : ISteamSyncService
                     .Average(r => r.AchievementsPercentage),
                 2);
 
-        await _db.SaveChangesAsync(cancellationToken);
+        await _unitOfWork.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<int>> GetPriorityCompletionAppIdsAsync(
@@ -635,35 +718,15 @@ public class SteamSyncService : ISteamSyncService
             }
         }
 
-        var goalAppIds = await _db.Goals
-            .AsNoTracking()
-            .Where(g => g.UserId == userId && g.Status == GoalStatus.Active)
-            .Select(g => g.Game.GameSteamId)
-            .ToListAsync(cancellationToken);
+        var goalAppIds = await _goalsRepo.GetActiveGameSteamIdsAsync(userId, cancellationToken);
         AddRange(ParseAppIds(goalAppIds));
 
         AddRange(await GetRecentTwoWeeksAppIdsAsync(steamId, cancellationToken));
 
-        var dirtySteamIds = await _db.UsersGames
-            .AsNoTracking()
-            .Where(ug => ug.UserId == userId
-                && ug.NeedsAchievementRefresh
-                && !ug.AchievementSyncUnavailable
-                && ug.Game.HasCommunityVisibleStats == true)
-            .Select(ug => ug.Game.GameSteamId)
-            .ToListAsync(cancellationToken);
+        var dirtySteamIds = await _usersGames.GetDirtyRefreshSteamIdsAsync(userId, cancellationToken);
         AddRange(ParseAppIds(dirtySteamIds));
 
-        var neverSyncedPlayed = await _db.UsersGames
-            .AsNoTracking()
-            .Where(ug => ug.UserId == userId
-                && ug.AchievementsSyncedAt == null
-                && !ug.AchievementSyncUnavailable
-                && ug.PlaytimeMinutes > 0
-                && ug.Game.HasCommunityVisibleStats == true)
-            .OrderByDescending(ug => ug.PlaytimeMinutes)
-            .Select(ug => ug.Game.GameSteamId)
-            .ToListAsync(cancellationToken);
+        var neverSyncedPlayed = await _usersGames.GetNeverSyncedPlayedSteamIdsAsync(userId, cancellationToken);
         AddRange(ParseAppIds(neverSyncedPlayed));
 
         return ordered;
@@ -675,39 +738,16 @@ public class SteamSyncService : ISteamSyncService
         int take,
         CancellationToken cancellationToken = default)
     {
-        var steamIds = await _db.UsersGames
-            .AsNoTracking()
-            .Where(ug => ug.UserId == userId
-                && ug.AchievementsSyncedAt == null
-                && !ug.AchievementSyncUnavailable
-                && ug.Game.HasCommunityVisibleStats == true)
-            .OrderByDescending(ug => ug.PlaytimeMinutes)
-            .ThenBy(ug => ug.Id)
-            .Skip(Math.Max(0, skip))
-            .Take(Math.Max(1, take))
-            .Select(ug => ug.Game.GameSteamId)
-            .ToListAsync(cancellationToken);
-
+        var steamIds = await _usersGames.GetCrawlSteamIdsAsync(userId, skip, take, cancellationToken);
         return ParseAppIds(steamIds);
     }
 
     public Task<int> CountEligibleCrawlGamesAsync(int userId, CancellationToken cancellationToken = default) =>
-        _db.UsersGames.AsNoTracking()
-            .CountAsync(
-                ug => ug.UserId == userId
-                    && ug.AchievementsSyncedAt == null
-                    && !ug.AchievementSyncUnavailable
-                    && ug.Game.HasCommunityVisibleStats == true,
-                cancellationToken);
+        _usersGames.CountEligibleCrawlAsync(userId, cancellationToken);
 
     private async Task<List<int>> GetAllOwnedWithStatsAppIdsAsync(int userId, CancellationToken cancellationToken)
     {
-        var steamIds = await _db.UsersGames
-            .AsNoTracking()
-            .Where(ug => ug.UserId == userId && ug.Game.HasCommunityVisibleStats == true)
-            .Select(ug => ug.Game.GameSteamId)
-            .ToListAsync(cancellationToken);
-
+        var steamIds = await _usersGames.GetOwnedWithStatsSteamIdsAsync(userId, cancellationToken);
         return ParseAppIds(steamIds.Where(id => id is not null).Select(id => id!)).ToList();
     }
 
@@ -723,15 +763,10 @@ public class SteamSyncService : ISteamSyncService
         }
 
         var recentSteamIds = recentAppIds.Select(id => id.ToString()).ToList();
-        var eligibleSteamIds = await _db.UsersGames
-            .AsNoTracking()
-            .Where(ug => ug.UserId == userId
-                && ug.Game.GameSteamId != null
-                && recentSteamIds.Contains(ug.Game.GameSteamId)
-                && ug.Game.HasCommunityVisibleStats == true
-                && !ug.AchievementSyncUnavailable)
-            .Select(ug => ug.Game.GameSteamId!)
-            .ToListAsync(cancellationToken);
+        var eligibleSteamIds = await _usersGames.GetEligibleRecentSteamIdsAsync(
+            userId,
+            recentSteamIds,
+            cancellationToken);
 
         return ParseAppIds(eligibleSteamIds).Distinct().ToList();
     }
@@ -811,43 +846,6 @@ public class SteamSyncService : ISteamSyncService
         {
             _logger.LogWarning(ex, "Store enrichment failed for app {AppId}", appId);
         }
-    }
-
-    private async Task<List<Game>> LoadGamesBySteamIdsAsync(
-        IReadOnlyList<string> steamIds,
-        CancellationToken cancellationToken)
-    {
-        const int chunkSize = 500;
-        var result = new List<Game>();
-        for (var i = 0; i < steamIds.Count; i += chunkSize)
-        {
-            var chunk = steamIds.Skip(i).Take(chunkSize).ToList();
-            var rows = await _db.Games
-                .Where(g => chunk.Contains(g.GameSteamId))
-                .ToListAsync(cancellationToken);
-            result.AddRange(rows);
-        }
-
-        return result;
-    }
-
-    private async Task<List<UsersGame>> LoadUsersGamesByGameIdsAsync(
-        int userId,
-        IReadOnlyList<int> gameIds,
-        CancellationToken cancellationToken)
-    {
-        const int chunkSize = 500;
-        var result = new List<UsersGame>();
-        for (var i = 0; i < gameIds.Count; i += chunkSize)
-        {
-            var chunk = gameIds.Skip(i).Take(chunkSize).ToList();
-            var rows = await _db.UsersGames
-                .Where(ug => ug.UserId == userId && chunk.Contains(ug.GameId))
-                .ToListAsync(cancellationToken);
-            result.AddRange(rows);
-        }
-
-        return result;
     }
 
     internal static void EnsureSteamIdMatchesUser(User user, string steamId)
