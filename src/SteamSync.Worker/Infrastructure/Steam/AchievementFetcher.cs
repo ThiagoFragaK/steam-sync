@@ -12,6 +12,7 @@ public class AchievementFetcher : IAchievementFetcher
 {
     private const string SteamApiBaseUrl = "https://api.steampowered.com";
     private const string StoreApiBaseUrl = "https://store.steampowered.com/api";
+    private const long MaxSteamResponseBytes = 16 * 1024 * 1024;
 
     private readonly HttpClient _httpClient;
     private readonly SteamApiThrottle _steamGate;
@@ -314,10 +315,23 @@ public class AchievementFetcher : IAchievementFetcher
                 throw new SteamTransientException($"Steam request failed with {(int)response.StatusCode} {response.StatusCode}.");
             }
 
+            if (response.Content.Headers.ContentLength is long contentLength
+                && contentLength > MaxSteamResponseBytes)
+            {
+                throw new SteamTransientException(
+                    $"Steam response Content-Length {contentLength} exceeds {MaxSteamResponseBytes} byte limit.");
+            }
+
             try
             {
                 await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+                await using var limited = new MaxBytesReadStream(stream, MaxSteamResponseBytes);
+                return await JsonDocument.ParseAsync(limited, cancellationToken: cancellationToken);
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("maximum allowed size", StringComparison.Ordinal))
+            {
+                throw new SteamTransientException(
+                    $"Steam response exceeded {MaxSteamResponseBytes} byte limit.", ex);
             }
             catch (JsonException ex)
             {

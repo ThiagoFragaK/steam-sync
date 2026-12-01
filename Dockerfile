@@ -1,6 +1,10 @@
 FROM mcr.microsoft.com/dotnet/runtime:10.0 AS base
 USER $APP_UID
 WORKDIR /app
+# Heap cap for small containers; OTEL off until a collector endpoint is configured.
+ENV DOTNET_GCHeapHardLimitPercent=60 \
+    DOTNET_GCConserveMemory=5 \
+    OTEL_SDK_DISABLED=true
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ARG BUILD_CONFIGURATION=Release
