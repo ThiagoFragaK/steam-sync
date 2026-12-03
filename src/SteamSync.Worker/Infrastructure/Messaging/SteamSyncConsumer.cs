@@ -168,10 +168,30 @@ public sealed class SteamSyncConsumer : BackgroundService
                 {
                     await using var scope = _scopeFactory.CreateAsyncScope();
                     var syncRepository = scope.ServiceProvider.GetRequiredService<ISyncRepository>();
+                    var errorLogs = scope.ServiceProvider.GetRequiredService<ISyncErrorLogRepository>();
                     var userId = job.Payload?.UserId ?? 0;
                     if (userId > 0)
                     {
                         await syncRepository.MarkFailedAsync(userId, ex.Message, CancellationToken.None);
+                    }
+
+                    try
+                    {
+                        await errorLogs.AppendAsync(
+                            new SyncErrorLogAppend(
+                                JobType: job.JobType,
+                                ErrorMessage: ex.Message,
+                                RetryCount: job.RetryCount,
+                                UserId: userId > 0 ? userId : null,
+                                JobId: job.JobId,
+                                AppId: job.Payload?.AppId,
+                                Queue: SyncQueueNames.Jobs,
+                                ExceptionType: ex.GetType().FullName),
+                            CancellationToken.None);
+                    }
+                    catch (Exception appendEx)
+                    {
+                        _logger.LogWarning(appendEx, "Failed to append sync error log for job {JobId}", job.JobId);
                     }
                 }
                 catch (Exception markEx)

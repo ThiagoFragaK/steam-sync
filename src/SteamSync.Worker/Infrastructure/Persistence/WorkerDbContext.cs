@@ -18,6 +18,7 @@ public class WorkerDbContext : DbContext
     public DbSet<UsersGame> UsersGames => Set<UsersGame>();
     public DbSet<UsersAchievement> UsersAchievements => Set<UsersAchievement>();
     public DbSet<UserSyncStatus> UserSyncStatuses => Set<UserSyncStatus>();
+    public DbSet<SyncErrorLog> SyncErrorLogs => Set<SyncErrorLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

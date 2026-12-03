@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Options;
-using RabbitMQ.Client;
 using SteamSync.Shared.Messages;
 using SteamSync.Worker.Application.Steam;
 using SteamSync.Worker.Application.Steam.Interfaces;
@@ -12,6 +11,7 @@ public sealed class GamesListSyncConsumer : RetryingQueueConsumer<GamesListSyncJ
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISyncJobPublisher _publisher;
+    private readonly ILogger<GamesListSyncConsumer> _logger;
 
     public GamesListSyncConsumer(
         IRabbitMqConnectionFactory connectionFactory,
@@ -23,6 +23,7 @@ public sealed class GamesListSyncConsumer : RetryingQueueConsumer<GamesListSyncJ
     {
         _scopeFactory = scopeFactory;
         _publisher = publisher;
+        _logger = logger;
     }
 
     protected override bool IsValid(GamesListSyncJob job) =>
@@ -46,4 +47,33 @@ public sealed class GamesListSyncConsumer : RetryingQueueConsumer<GamesListSyncJ
 
     protected override Task PublishDeadLetterAsync(GamesListSyncJob job, CancellationToken cancellationToken) =>
         _publisher.PublishGamesListSyncDeadLetterAsync(job, cancellationToken);
+
+    protected override async Task OnRetriesExhaustedAsync(
+        GamesListSyncJob job,
+        Exception exception,
+        CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var errorLogs = scope.ServiceProvider.GetRequiredService<ISyncErrorLogRepository>();
+
+        try
+        {
+            await errorLogs.AppendAsync(
+                new SyncErrorLogAppend(
+                    JobType: SyncJobTypes.GamesListSync,
+                    ErrorMessage: string.IsNullOrWhiteSpace(exception.Message)
+                        ? "GamesListSync retries exhausted"
+                        : exception.Message,
+                    RetryCount: job.RetryCount,
+                    UserId: job.UserId,
+                    JobId: job.JobId,
+                    Queue: SyncQueueNames.GamesListSync,
+                    ExceptionType: exception.GetType().FullName),
+                cancellationToken);
+        }
+        catch (Exception appendEx)
+        {
+            _logger.LogWarning(appendEx, "Failed to append sync error log for job {JobId}", job.JobId);
+        }
+    }
 }

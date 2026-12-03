@@ -13,6 +13,8 @@ public abstract class UserAchievementsSyncConsumerBase : RetryingQueueConsumer<U
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISyncJobPublisher _publisher;
+    private readonly ILogger _logger;
+    private readonly string _queueName;
 
     protected UserAchievementsSyncConsumerBase(
         IRabbitMqConnectionFactory connectionFactory,
@@ -25,6 +27,8 @@ public abstract class UserAchievementsSyncConsumerBase : RetryingQueueConsumer<U
     {
         _scopeFactory = scopeFactory;
         _publisher = publisher;
+        _logger = logger;
+        _queueName = queueName;
     }
 
     protected override bool IsValid(UserAchievementsSyncJob job) =>
@@ -49,19 +53,56 @@ public abstract class UserAchievementsSyncConsumerBase : RetryingQueueConsumer<U
     protected override Task PublishDeadLetterAsync(UserAchievementsSyncJob job, CancellationToken cancellationToken) =>
         _publisher.PublishUserAchievementsSyncDeadLetterAsync(job, cancellationToken);
 
-    protected override async Task OnRetriesExhaustedAsync(UserAchievementsSyncJob job, CancellationToken cancellationToken)
+    protected override async Task OnRetriesExhaustedAsync(
+        UserAchievementsSyncJob job,
+        Exception exception,
+        CancellationToken cancellationToken)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         var handler = scope.ServiceProvider.GetRequiredService<UserAchievementsSyncHandler>();
         var syncRepository = scope.ServiceProvider.GetRequiredService<ISyncRepository>();
+        var errorLogs = scope.ServiceProvider.GetRequiredService<ISyncErrorLogRepository>();
 
-        // Surface the error but keep Syncing so Register polling continues.
-        await syncRepository.SetLastErrorAsync(
-            job.UserId,
-            $"Achievement sync failed for app {job.AppId} after retries",
-            cancellationToken);
+        var message = string.IsNullOrWhiteSpace(exception.Message)
+            ? $"Achievement sync failed for app {job.AppId} after retries"
+            : exception.Message;
 
-        await handler.CountFailedAttemptAsync(job.UserId, job.SteamId, cancellationToken);
+        try
+        {
+            await syncRepository.SetLastErrorAsync(job.UserId, message, cancellationToken);
+        }
+        catch (Exception markEx)
+        {
+            _logger.LogWarning(markEx, "Failed to set last error for achievements job {JobId}", job.JobId);
+        }
+
+        try
+        {
+            await errorLogs.AppendAsync(
+                new SyncErrorLogAppend(
+                    JobType: SyncJobTypes.UserAchievementsSync,
+                    ErrorMessage: message,
+                    RetryCount: job.RetryCount,
+                    UserId: job.UserId,
+                    JobId: job.JobId,
+                    AppId: job.AppId,
+                    Queue: _queueName,
+                    ExceptionType: exception.GetType().FullName),
+                cancellationToken);
+        }
+        catch (Exception appendEx)
+        {
+            _logger.LogWarning(appendEx, "Failed to append sync error log for job {JobId}", job.JobId);
+        }
+
+        try
+        {
+            await handler.CountFailedAttemptAsync(job.UserId, job.SteamId, cancellationToken);
+        }
+        catch (Exception countEx)
+        {
+            _logger.LogWarning(countEx, "Failed to count failed attempt for job {JobId}", job.JobId);
+        }
     }
 }
 

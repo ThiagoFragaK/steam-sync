@@ -12,6 +12,7 @@ public sealed class SyncLibraryConsumer : RetryingQueueConsumer<SyncLibraryJob>
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISyncJobPublisher _publisher;
+    private readonly ILogger<SyncLibraryConsumer> _logger;
 
     public SyncLibraryConsumer(
         IRabbitMqConnectionFactory connectionFactory,
@@ -23,6 +24,7 @@ public sealed class SyncLibraryConsumer : RetryingQueueConsumer<SyncLibraryJob>
     {
         _scopeFactory = scopeFactory;
         _publisher = publisher;
+        _logger = logger;
     }
 
     protected override bool IsValid(SyncLibraryJob job) =>
@@ -47,10 +49,45 @@ public sealed class SyncLibraryConsumer : RetryingQueueConsumer<SyncLibraryJob>
     protected override Task PublishDeadLetterAsync(SyncLibraryJob job, CancellationToken cancellationToken) =>
         _publisher.PublishSyncLibraryDeadLetterAsync(job, cancellationToken);
 
-    protected override async Task OnRetriesExhaustedAsync(SyncLibraryJob job, CancellationToken cancellationToken)
+    protected override async Task OnRetriesExhaustedAsync(
+        SyncLibraryJob job,
+        Exception exception,
+        CancellationToken cancellationToken)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         var syncRepository = scope.ServiceProvider.GetRequiredService<ISyncRepository>();
-        await syncRepository.MarkFailedAsync(job.UserId, "SyncLibrary retries exhausted", cancellationToken);
+        var errorLogs = scope.ServiceProvider.GetRequiredService<ISyncErrorLogRepository>();
+
+        var message = string.IsNullOrWhiteSpace(exception.Message)
+            ? "SyncLibrary retries exhausted"
+            : exception.Message;
+
+        try
+        {
+            await syncRepository.MarkFailedAsync(job.UserId, message, cancellationToken);
+        }
+        catch (Exception markEx)
+        {
+            // Keep DLQ path alive even if status update fails.
+            _logger.LogWarning(markEx, "Failed to mark SyncLibrary failed for job {JobId}", job.JobId);
+        }
+
+        try
+        {
+            await errorLogs.AppendAsync(
+                new SyncErrorLogAppend(
+                    JobType: SyncJobTypes.SyncLibrary,
+                    ErrorMessage: message,
+                    RetryCount: job.RetryCount,
+                    UserId: job.UserId,
+                    JobId: job.JobId,
+                    Queue: SyncQueueNames.SyncLibrary,
+                    ExceptionType: exception.GetType().FullName),
+                cancellationToken);
+        }
+        catch (Exception appendEx)
+        {
+            _logger.LogWarning(appendEx, "Failed to append sync error log for job {JobId}", job.JobId);
+        }
     }
 }
