@@ -51,6 +51,7 @@ public static class DependencyInjection
         services.AddScoped<IUsersAchievementRepository, UsersAchievementRepository>();
         services.AddScoped<IGoalRepository, GoalRepository>();
         services.AddScoped<ISyncRepository, SyncRepository>();
+        services.AddScoped<ISyncErrorLogRepository, SyncErrorLogRepository>();
         services.AddScoped<ISteamSyncService, SteamSyncService>();
         services.AddScoped<IGoalRefreshService, GoalRefreshService>();
         services.AddScoped<UserSyncMessageHandler>();

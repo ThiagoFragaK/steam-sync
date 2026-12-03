@@ -168,7 +168,25 @@ public sealed class FirstSyncConsumer : BackgroundService
                 {
                     await using var scope = _scopeFactory.CreateAsyncScope();
                     var syncRepository = scope.ServiceProvider.GetRequiredService<ISyncRepository>();
+                    var errorLogs = scope.ServiceProvider.GetRequiredService<ISyncErrorLogRepository>();
                     await syncRepository.MarkFailedAsync(job.UserId, ex.Message, CancellationToken.None);
+                    try
+                    {
+                        await errorLogs.AppendAsync(
+                            new SyncErrorLogAppend(
+                                JobType: SyncJobTypes.FirstSync,
+                                ErrorMessage: ex.Message,
+                                RetryCount: job.RetryCount,
+                                UserId: job.UserId,
+                                JobId: job.JobId,
+                                Queue: SyncQueueNames.FirstSync,
+                                ExceptionType: ex.GetType().FullName),
+                            CancellationToken.None);
+                    }
+                    catch (Exception appendEx)
+                    {
+                        _logger.LogWarning(appendEx, "Failed to append sync error log for job {JobId}", job.JobId);
+                    }
                 }
                 catch (Exception markEx)
                 {

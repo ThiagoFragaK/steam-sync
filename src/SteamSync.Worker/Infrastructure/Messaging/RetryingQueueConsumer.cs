@@ -49,7 +49,7 @@ public abstract class RetryingQueueConsumer<TJob> : BackgroundService
     protected abstract Task PublishDeadLetterAsync(TJob job, CancellationToken cancellationToken);
 
     /// <summary>Called after retries are exhausted (message already marked failed / DLQ'd as needed).</summary>
-    protected virtual Task OnRetriesExhaustedAsync(TJob job, CancellationToken cancellationToken) =>
+    protected virtual Task OnRetriesExhaustedAsync(TJob job, Exception exception, CancellationToken cancellationToken) =>
         Task.CompletedTask;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -178,7 +178,7 @@ public abstract class RetryingQueueConsumer<TJob> : BackgroundService
             }
             else
             {
-                await OnRetriesExhaustedAsync(job, CancellationToken.None);
+                await OnRetriesExhaustedAsync(job, ex, CancellationToken.None);
                 await PublishDeadLetterAsync(job, CancellationToken.None);
                 await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: CancellationToken.None);
                 _logger.LogError("{Queue} job {JobId} exhausted retries; published to DLX", _queueName, GetJobId(job));

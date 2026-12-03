@@ -47,11 +47,37 @@ public sealed class GlobalAchievementUpdateConsumer : RetryingQueueConsumer<Glob
     protected override Task PublishDeadLetterAsync(GlobalAchievementUpdateJob job, CancellationToken cancellationToken) =>
         _publisher.PublishGlobalAchievementUpdateDeadLetterAsync(job, cancellationToken);
 
-    protected override Task OnRetriesExhaustedAsync(GlobalAchievementUpdateJob job, CancellationToken cancellationToken)
+    protected override async Task OnRetriesExhaustedAsync(
+        GlobalAchievementUpdateJob job,
+        Exception exception,
+        CancellationToken cancellationToken)
     {
         _logger.LogWarning(
+            exception,
             "Global achievement update for app {AppId} exhausted retries",
             job.AppId);
-        return Task.CompletedTask;
+
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var errorLogs = scope.ServiceProvider.GetRequiredService<ISyncErrorLogRepository>();
+
+        try
+        {
+            await errorLogs.AppendAsync(
+                new SyncErrorLogAppend(
+                    JobType: SyncJobTypes.GlobalAchievementUpdate,
+                    ErrorMessage: string.IsNullOrWhiteSpace(exception.Message)
+                        ? $"Global achievement update failed for app {job.AppId}"
+                        : exception.Message,
+                    RetryCount: job.RetryCount,
+                    JobId: job.JobId,
+                    AppId: job.AppId,
+                    Queue: SyncQueueNames.GlobalAchievementUpdate,
+                    ExceptionType: exception.GetType().FullName),
+                cancellationToken);
+        }
+        catch (Exception appendEx)
+        {
+            _logger.LogWarning(appendEx, "Failed to append sync error log for job {JobId}", job.JobId);
+        }
     }
 }
