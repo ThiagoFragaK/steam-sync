@@ -16,6 +16,11 @@ public class AchievementRepository : IAchievementRepository
     public Task<bool> AnyForGameAsync(int gameId, CancellationToken cancellationToken = default) =>
         _db.Achievements.AnyAsync(a => a.GameId == gameId, cancellationToken);
 
+    public Task<bool> AnyMissingGlobalPercentageAsync(int gameId, CancellationToken cancellationToken = default) =>
+        _db.Achievements.AnyAsync(
+            a => a.GameId == gameId && a.GlobalPercentage == null,
+            cancellationToken);
+
     public async Task<IReadOnlyList<Achievement>> GetTrackedByGameIdAsync(
         int gameId,
         CancellationToken cancellationToken = default)

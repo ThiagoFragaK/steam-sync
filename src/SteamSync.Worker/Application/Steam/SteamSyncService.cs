@@ -398,7 +398,15 @@ public class SteamSyncService : ISteamSyncService
         string steamId,
         int appId,
         CancellationToken cancellationToken = default) =>
-        SyncGameAchievementsAsync(userId, steamId, appId, null, null, cancellationToken);
+        SyncGameAchievementsAsync(
+            userId,
+            steamId,
+            appId,
+            prefetchedSchema: null,
+            prefetchedPlayer: null,
+            prefetchedGlobalPercentages: null,
+            allowGlobalPercentFetch: true,
+            cancellationToken);
 
     public async Task SyncGameAchievementsAsync(
         int userId,
@@ -406,6 +414,8 @@ public class SteamSyncService : ISteamSyncService
         int appId,
         GameSchema? prefetchedSchema,
         PlayerAchievementsResult? prefetchedPlayer,
+        IReadOnlyList<GlobalAchievementPercentage>? prefetchedGlobalPercentages = null,
+        bool allowGlobalPercentFetch = true,
         CancellationToken cancellationToken = default)
     {
         if (appId <= 0)
@@ -535,6 +545,14 @@ public class SteamSyncService : ISteamSyncService
             }
         }
 
+        await TryApplyGlobalPercentagesAsync(
+            game,
+            appId,
+            catalogByApiName,
+            prefetchedGlobalPercentages,
+            allowGlobalPercentFetch,
+            cancellationToken);
+
         var playerResult = prefetchedPlayer
             ?? await _achievementFetcher.GetPlayerAchievementsAsync(steamId, appId, cancellationToken);
         if (playerResult is null || !playerResult.Success)
@@ -636,6 +654,124 @@ public class SteamSyncService : ISteamSyncService
             appId,
             unlockedCount,
             totalAchievements);
+    }
+
+    private bool IsGlobalPercentFresh(DateTimeOffset? syncedAt)
+    {
+        if (!syncedAt.HasValue)
+        {
+            return false;
+        }
+
+        var ttl = TimeSpan.FromDays(Math.Max(1, _options.GlobalPercentTtlDays));
+        return syncedAt.Value > DateTimeOffset.UtcNow - ttl;
+    }
+
+    private async Task TryApplyGlobalPercentagesAsync(
+        Game game,
+        int appId,
+        Dictionary<string, Achievement>? catalogByApiName,
+        IReadOnlyList<GlobalAchievementPercentage>? prefetchedGlobalPercentages,
+        bool allowGlobalPercentFetch,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<GlobalAchievementPercentage>? percentages = prefetchedGlobalPercentages;
+
+        if (percentages is null)
+        {
+            if (!allowGlobalPercentFetch)
+            {
+                return;
+            }
+
+            var ttlFresh = IsGlobalPercentFresh(game.GlobalPercentSyncedAt);
+            if (ttlFresh
+                && !await _achievements.AnyMissingGlobalPercentageAsync(game.Id, cancellationToken))
+            {
+                return;
+            }
+
+            try
+            {
+                percentages = await _achievementFetcher.GetGlobalAchievementPercentagesAsync(
+                    appId,
+                    cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Global percentage sync failed for app {AppId}; continuing achievement sync",
+                    appId);
+                return;
+            }
+
+            if (percentages is null)
+            {
+                _logger.LogWarning(
+                    "Global achievement percentages unavailable for app {AppId}; continuing achievement sync",
+                    appId);
+                return;
+            }
+        }
+
+        IReadOnlyList<Achievement> catalog;
+        if (catalogByApiName is not null)
+        {
+            catalog = catalogByApiName.Values.ToList();
+        }
+        else
+        {
+            catalog = await _achievements.GetTrackedByGameIdAsync(game.Id, cancellationToken);
+        }
+
+        if (catalog.Count == 0)
+        {
+            game.GlobalPercentSyncedAt = DateTimeOffset.UtcNow;
+            return;
+        }
+
+        var byName = percentages
+            .Where(p => !string.IsNullOrWhiteSpace(p.Name))
+            .GroupBy(p => p.Name!, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Percent, StringComparer.OrdinalIgnoreCase);
+
+        var updated = 0;
+        foreach (var achievement in catalog)
+        {
+            if (string.IsNullOrWhiteSpace(achievement.ApiName)
+                || !byName.TryGetValue(achievement.ApiName, out var percent))
+            {
+                continue;
+            }
+
+            achievement.GlobalPercentage = RoundGlobalPercentage(percent);
+            updated++;
+        }
+
+        game.GlobalPercentSyncedAt = DateTimeOffset.UtcNow;
+
+        _logger.LogInformation(
+            "Updated global percentages for app {AppId}: {Updated}/{Catalog}",
+            appId,
+            updated,
+            catalog.Count);
+    }
+
+    private static decimal RoundGlobalPercentage(decimal percent)
+    {
+        var rounded = Math.Round(percent, 2, MidpointRounding.AwayFromZero);
+        if (rounded < 0m)
+        {
+            return 0m;
+        }
+
+        if (rounded > 999.99m)
+        {
+            return 999.99m;
+        }
+
+        return rounded;
     }
 
     public async Task SyncAchievementsForUserAsync(

@@ -24,6 +24,8 @@ public interface ISteamSyncService
 
     /// <summary>
     /// Persists achievement catalog/unlocks using Steam payloads fetched outside a DB transaction.
+    /// When <paramref name="allowGlobalPercentFetch"/> is false, only applies
+    /// <paramref name="prefetchedGlobalPercentages"/> (null means skip; non-null applies and stamps TTL).
     /// </summary>
     Task SyncGameAchievementsAsync(
         int userId,
@@ -31,6 +33,8 @@ public interface ISteamSyncService
         int appId,
         GameSchema? prefetchedSchema,
         PlayerAchievementsResult? prefetchedPlayer,
+        IReadOnlyList<GlobalAchievementPercentage>? prefetchedGlobalPercentages = null,
+        bool allowGlobalPercentFetch = true,
         CancellationToken cancellationToken = default);
 
     /// <returns>True when Steam returned usable achievement data for the game.</returns>

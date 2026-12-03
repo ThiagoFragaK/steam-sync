@@ -6,6 +6,8 @@ public interface IAchievementRepository
 {
     Task<bool> AnyForGameAsync(int gameId, CancellationToken cancellationToken = default);
 
+    Task<bool> AnyMissingGlobalPercentageAsync(int gameId, CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<Achievement>> GetTrackedByGameIdAsync(
         int gameId,
         CancellationToken cancellationToken = default);

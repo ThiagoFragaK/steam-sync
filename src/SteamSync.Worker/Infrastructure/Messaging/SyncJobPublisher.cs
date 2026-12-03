@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using Microsoft.Extensions.Caching.Memory;
 using RabbitMQ.Client;
 using SteamSync.Shared.Messages;
 using SteamSync.Worker.Application.Steam.Interfaces;
@@ -11,10 +10,8 @@ namespace SteamSync.Worker.Infrastructure.Messaging;
 public sealed class SyncJobPublisher : ISyncJobPublisher, IAsyncDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private static readonly TimeSpan GlobalDedupeTtl = TimeSpan.FromHours(6);
 
     private readonly IRabbitMqConnectionFactory _connectionFactory;
-    private readonly IMemoryCache _cache;
     private readonly ILogger<SyncJobPublisher> _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private IConnection? _connection;
@@ -22,11 +19,9 @@ public sealed class SyncJobPublisher : ISyncJobPublisher, IAsyncDisposable
 
     public SyncJobPublisher(
         IRabbitMqConnectionFactory connectionFactory,
-        IMemoryCache cache,
         ILogger<SyncJobPublisher> logger)
     {
         _connectionFactory = connectionFactory;
-        _cache = cache;
         _logger = logger;
     }
 
@@ -91,37 +86,6 @@ public sealed class SyncJobPublisher : ISyncJobPublisher, IAsyncDisposable
         PublishToExchangeAsync(
             SyncQueueNames.SyncLibraryDeadLetterExchange,
             SyncQueueNames.SyncLibraryDeadLetterQueue,
-            job,
-            cancellationToken);
-
-    public async Task PublishGlobalAchievementUpdateAsync(
-        GlobalAchievementUpdateJob job,
-        CancellationToken cancellationToken = default)
-    {
-        var dedupeKey = $"global-percent-enqueued:{job.AppId}";
-        if (_cache.TryGetValue(dedupeKey, out _))
-        {
-            _logger.LogDebug("Skipping duplicate global-percent job for app {AppId}", job.AppId);
-            return;
-        }
-
-        await PublishToQueueAsync(SyncQueueNames.GlobalAchievementUpdate, job, cancellationToken);
-        _cache.Set(
-            dedupeKey,
-            true,
-            new MemoryCacheEntryOptions
-            {
-                AbsoluteExpirationRelativeToNow = GlobalDedupeTtl,
-                Size = 1
-            });
-    }
-
-    public Task PublishGlobalAchievementUpdateDeadLetterAsync(
-        GlobalAchievementUpdateJob job,
-        CancellationToken cancellationToken = default) =>
-        PublishToExchangeAsync(
-            SyncQueueNames.GlobalAchievementUpdateDeadLetterExchange,
-            SyncQueueNames.GlobalAchievementUpdateDeadLetterQueue,
             job,
             cancellationToken);
 

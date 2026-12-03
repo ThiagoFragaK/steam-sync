@@ -1,10 +1,13 @@
+using Microsoft.Extensions.Options;
 using SteamSync.Shared;
 using SteamSync.Shared.Messages;
+using SteamSync.Worker.Application.Achievements.Interfaces;
 using SteamSync.Worker.Application.Common.Interfaces;
 using SteamSync.Worker.Application.Games.Interfaces;
 using SteamSync.Worker.Application.Steam.Interfaces;
 using SteamSync.Worker.Application.Users.Interfaces;
 using SteamSync.Worker.Domain.Entities;
+using SteamSync.Worker.Infrastructure.Options;
 using SteamSync.Worker.Infrastructure.Steam.Models;
 
 namespace SteamSync.Worker.Application.Steam;
@@ -15,9 +18,11 @@ public class UserAchievementsSyncHandler
     private readonly ISyncRepository _syncRepository;
     private readonly ISyncJobPublisher _publisher;
     private readonly IAchievementFetcher _achievementFetcher;
+    private readonly IAchievementRepository _achievements;
     private readonly IGameRepository _games;
     private readonly IUsersGameRepository _usersGames;
     private readonly IUnitOfWork _unitOfWork;
+    private readonly SyncWorkerOptions _options;
     private readonly ILogger<UserAchievementsSyncHandler> _logger;
 
     public UserAchievementsSyncHandler(
@@ -25,18 +30,22 @@ public class UserAchievementsSyncHandler
         ISyncRepository syncRepository,
         ISyncJobPublisher publisher,
         IAchievementFetcher achievementFetcher,
+        IAchievementRepository achievements,
         IGameRepository games,
         IUsersGameRepository usersGames,
         IUnitOfWork unitOfWork,
+        IOptions<SyncWorkerOptions> options,
         ILogger<UserAchievementsSyncHandler> logger)
     {
         _steamSyncService = steamSyncService;
         _syncRepository = syncRepository;
         _publisher = publisher;
         _achievementFetcher = achievementFetcher;
+        _achievements = achievements;
         _games = games;
         _usersGames = usersGames;
         _unitOfWork = unitOfWork;
+        _options = options.Value;
         _logger = logger;
     }
 
@@ -94,8 +103,11 @@ public class UserAchievementsSyncHandler
         // Fetch Steam outside any DB transaction so locks are not held across network I/O.
         GameSchema? schema = null;
         PlayerAchievementsResult? player = null;
+        IReadOnlyList<GlobalAchievementPercentage>? globalPercentages = null;
+        var allowGlobalPercentFetch = true;
         if (game.HasCommunityVisibleStats == true)
         {
+            allowGlobalPercentFetch = false;
             schema = await _achievementFetcher.GetGameSchemaAsync(appId, cancellationToken);
             player = await _achievementFetcher.GetPlayerAchievementsAsync(steamId, appId, cancellationToken);
             _logger.LogWarning(
@@ -105,6 +117,29 @@ public class UserAchievementsSyncHandler
                 player?.Success,
                 player?.Error,
                 player?.Achievements?.Count ?? 0);
+
+            if (await NeedsGlobalPercentRefreshAsync(game, cancellationToken))
+            {
+                try
+                {
+                    globalPercentages = await _achievementFetcher.GetGlobalAchievementPercentagesAsync(
+                        appId,
+                        cancellationToken);
+                    if (globalPercentages is null)
+                    {
+                        _logger.LogWarning(
+                            "Global achievement percentages unavailable for app {AppId}; continuing achievement sync",
+                            appId);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(
+                        ex,
+                        "Global percentage prefetch failed for app {AppId}; continuing achievement sync",
+                        appId);
+                }
+            }
         }
         else
         {
@@ -158,6 +193,8 @@ public class UserAchievementsSyncHandler
                 appId,
                 schema,
                 player,
+                globalPercentages,
+                allowGlobalPercentFetch,
                 cancellationToken);
             await tx.CommitAsync(cancellationToken);
             return true;
@@ -256,6 +293,18 @@ public class UserAchievementsSyncHandler
                 "Full achievements wave complete for user {UserId}; user Active",
                 userId);
         }
+    }
+
+    private async Task<bool> NeedsGlobalPercentRefreshAsync(Game game, CancellationToken cancellationToken)
+    {
+        var ttl = TimeSpan.FromDays(Math.Max(1, _options.GlobalPercentTtlDays));
+        if (!game.GlobalPercentSyncedAt.HasValue
+            || game.GlobalPercentSyncedAt.Value <= DateTimeOffset.UtcNow - ttl)
+        {
+            return true;
+        }
+
+        return await _achievements.AnyMissingGlobalPercentageAsync(game.Id, cancellationToken);
     }
 
     private static bool IsAlreadySynced(UsersGame usersGame) =>
