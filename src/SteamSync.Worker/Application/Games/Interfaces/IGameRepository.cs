@@ -18,15 +18,4 @@ public interface IGameRepository
         string? iconHash,
         bool? hasCommunityVisibleStats,
         CancellationToken cancellationToken = default);
-
-    Task<IReadOnlyList<GlobalPercentBackfillRow>> GetGlobalPercentBackfillPageAsync(
-        int afterId,
-        int take,
-        CancellationToken cancellationToken = default);
-}
-
-public sealed class GlobalPercentBackfillRow
-{
-    public int Id { get; set; }
-    public string GameSteamId { get; set; } = string.Empty;
 }

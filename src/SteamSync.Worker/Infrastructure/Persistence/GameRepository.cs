@@ -58,26 +58,4 @@ ON CONFLICT (""GameSteamId"") DO UPDATE SET
   ""ImageUrl"" = COALESCE(NULLIF(btrim(EXCLUDED.""ImageUrl""), ''), games.""ImageUrl""),
   ""HasCommunityVisibleStats"" = COALESCE(EXCLUDED.""HasCommunityVisibleStats"", games.""HasCommunityVisibleStats"")",
             cancellationToken);
-
-    public async Task<IReadOnlyList<GlobalPercentBackfillRow>> GetGlobalPercentBackfillPageAsync(
-        int afterId,
-        int take,
-        CancellationToken cancellationToken = default)
-    {
-        return await _db.Games
-            .AsNoTracking()
-            .Where(g => g.Id > afterId)
-            .Where(g => g.Achievements.Any())
-            .Where(g =>
-                g.GlobalPercentSyncedAt == null
-                || g.Achievements.Any(a => a.GlobalPercentage == null))
-            .OrderBy(g => g.Id)
-            .Select(g => new GlobalPercentBackfillRow
-            {
-                Id = g.Id,
-                GameSteamId = g.GameSteamId
-            })
-            .Take(take)
-            .ToListAsync(cancellationToken);
-    }
 }
